@@ -60,3 +60,5 @@ tiles/
 front/
 
 docs/
+/output*/
+/test*/
