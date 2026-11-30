@@ -1,6 +1,6 @@
 [package]
 name = "acadrust"
-version = "0.6.8"
+version = "0.6.9"
 edition = "2021"
 authors = ["Hakan AK"]
 description = "A pure Rust library for reading and writing CAD files in DXF format (ASCII and Binary) and DWG format (Binary)."
@@ -18,6 +18,10 @@ parallel = ["dep:rayon"]
 serde = ["dep:serde", "bitflags/serde", "indexmap/serde"]
 import = ["dep:quick-xml"]
 server = ["dep:axum", "dep:tokio"]
+# Scene compiler plus the wgpu draw path.
+render = ["dep:wgpu", "dep:pollster", "dep:earcutr", "dep:fontdue", "dep:image"]
+# GLB (binary glTF 2.0) export of 3D solids and meshes, built on the scene compiler.
+export = ["render"]
 
 [dependencies]
 # Enum dispatch
@@ -70,6 +74,13 @@ clap = { version = "4", features = ["derive"] }
 itoa = "1"
 ryu = "1"
 
+# Offscreen and interactive drawing (optional `render` feature)
+wgpu = { version = "30", optional = true }
+pollster = { version = "0.4", optional = true }
+earcutr = { version = "0.4", optional = true }
+fontdue = { version = "0.9", optional = true }
+image = { version = "0.25", optional = true, default-features = false, features = ["jpeg", "png", "gif", "tiff", "bmp"] }
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 memmap2 = "0.9"
 rayon = { version = "1", optional = true }
@@ -78,6 +89,23 @@ rayon = { version = "1", optional = true }
 criterion = "0.5"
 proptest = "1.4"
 serde_json = { version = "1", features = ["float_roundtrip"] }
+winit = "0.30"
+
+[[example]]
+name = "render_view"
+required-features = ["render"]
+
+[[example]]
+name = "dwg2glb"
+required-features = ["export"]
+
+[[example]]
+name = "meshconv"
+required-features = ["import", "export"]
+
+[[example]]
+name = "solidtoglb"
+required-features = ["export"]
 
 [profile.release]
 opt-level = 3

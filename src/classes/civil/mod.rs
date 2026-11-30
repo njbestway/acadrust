@@ -34,15 +34,15 @@ mod view_frames;
 
 pub use alignment::{
     display_station, AlignmentAnchor, AlignmentCriteria, AlignmentElement, AlignmentType, OffsetParameters, OffsetRegion, WideningTransition, AlignmentElementKind, AlignmentPiece, BestFitPoint, DesignSpeed, GeometryPoint, SpiralShape,
-    StationEquation, CriticalStationData, SuperelevationCurveData, SuperelevationView};
+    StationEquation, CriticalStationData, SuperelevationCurveData, SuperelevationView, KeyValue};
 pub use cogo::{CogoPoint, PointGroupClassification, PointGroupOverrides, PointOverrides, PropertyValue, UserProperty};
-pub use create::{add_empty_tin_surface, add_tin_surface_with, add_assembly, add_pkt_subassembly, add_pkt_subassembly_on, PktSource, add_alignment, add_alignment_with_curves, add_offset_alignment, add_offset_alignment_with_widenings, Widening, add_alignment_of_kind, add_design_speeds, add_station_equations, add_superelevation, CriticalStation, CriticalStationKind, SuperelevationCurve, AlignmentKind, VertexCurve, add_corridor, add_corridor_with, add_cogo_point, create_cogo_point, point_creation_layer, transformation_applied, NO_ELEVATION, add_intersection, add_point_group, add_point_group_query, add_profile, add_profile_entities, add_profile_with_curves, add_static_profile, add_surface_profile, ProfileEntity, VerticalCurve, add_profile_view, add_profile_view_with_bands, add_profile_view_with_range, BandKind, BandStagger, ProfileViewBand, add_sample_line, add_sample_line_through, add_sample_line_group, add_sections, add_mass_haul_line, add_section_view, add_site, add_alignment_on_site, add_feature_line, add_parcel, parcel_name, PARCEL_STYLE_NAME, PARCEL_NUMBER, add_feature_line_vertices, FeatureLineVertex, add_tin_surface, cogo_points, ensure_civil, feature_line_vertices, remove_cogo_point, set_cogo_point, set_cogo_point_name, set_point_group, set_point_group_draw_order, set_point_group_overrides, set_point_group_query, set_point_group_styles, Comparison, PointAttribute, PointQuery, QueryConstant, QueryExpression, add_lot_line, add_pipe, add_pipe_network, add_pipe_of_family, add_structure, add_structure_of_family, connect_pipe, set_network_part_name, network_part_families, add_pressure_appurtenance, add_pressure_arc_pipe, add_pressure_cross, add_pressure_fitting, add_pressure_network, add_pressure_part, add_pressure_pipe, add_pressure_pipe_of_size, add_pressure_tee, connect_pressure_parts, pressure_part_descriptions, add_profile_view_style, add_profile_view_with_style, add_offset_profile, add_section_view_group, add_profile_view_style_with, set_feature_line_vertices, set_cogo_point_label_style, add_label_style, add_point_label_style, label_style, LabelStyle, add_intersection_with, add_intersection_with_curb_returns, IntersectionOffsets, CURB_RETURN_MARGIN, add_curb_return, add_curb_return_with, CurbReturnCurve, add_point_choice_property, add_point_property, add_point_property_classification, point_properties, set_cogo_point_property, add_pipe_of_size, network_pipe_sizes, add_structure_of_size, network_structure_size_fields, StructureSizeChoice, add_intersection_with_curb_return_profiles, CurbReturnProfiles, add_section_data_band_label_group, add_alignment_label_group, AlignmentGroupLabel, AlignmentLabelGroup, AlignmentLabelGroupKind, LabelKeyValue, LabelOverrideProperty, LabelOverrideValue,
+pub use create::{add_empty_tin_surface, add_tin_surface_with, add_assembly, add_pkt_subassembly, add_pkt_subassembly_on, PktSource, add_alignment, add_alignment_with_curves, add_offset_alignment, add_offset_alignment_with_widenings, Widening, add_alignment_of_kind, add_design_speeds, add_station_equations, add_superelevation, CriticalStation, CriticalStationKind, SuperelevationCurve, AlignmentKind, VertexCurve, add_corridor, add_corridor_with, add_cogo_point, create_cogo_point, point_creation_layer, transformation_applied, NO_ELEVATION, add_intersection, add_point_group, add_point_group_query, add_profile, add_profile_entities, add_profile_with_curves, add_static_profile, add_surface_profile, ProfileEntity, VerticalCurve, add_profile_view, add_profile_view_with_bands, add_profile_view_with_range, BandKind, BandStagger, ProfileViewBand, add_sample_line, add_sample_line_through, add_sample_line_group, add_sections, add_mass_haul_line, add_section_view, add_site, add_alignment_on_site, add_feature_line, add_parcel, add_parcel_meeting, parcel_name, PARCEL_STYLE_NAME, PARCEL_NUMBER, add_feature_line_vertices, FeatureLineVertex, add_tin_surface, cogo_points, ensure_civil, feature_line_vertices, remove_cogo_point, set_cogo_point, set_cogo_point_name, set_point_group, set_point_group_draw_order, set_point_group_overrides, set_point_group_query, set_point_group_styles, Comparison, PointAttribute, PointQuery, QueryConstant, QueryExpression, add_lot_line, add_pipe, add_pipe_network, add_pipe_of_family, add_structure, add_structure_of_family, connect_pipe, set_network_part_name, network_part_families, add_pressure_appurtenance, add_pressure_arc_pipe, add_pressure_cross, add_pressure_fitting, add_pressure_network, add_pressure_part, add_pressure_pipe, add_pressure_pipe_of_size, add_pressure_tee, connect_pressure_parts, pressure_part_descriptions, add_profile_view_style, add_profile_view_with_style, add_offset_profile, add_section_view_group, add_profile_view_style_with, set_feature_line_vertices, set_cogo_point_label_style, add_label_style, add_point_label_style, label_style, LabelStyle, add_intersection_with, add_intersection_with_curb_returns, IntersectionOffsets, CURB_RETURN_MARGIN, add_curb_return, add_curb_return_with, CurbReturnCurve, add_point_choice_property, add_point_property, add_point_property_classification, point_properties, set_cogo_point_property, add_pipe_of_size, network_pipe_sizes, add_structure_of_size, network_structure_size_fields, StructureSizeChoice, add_intersection_with_curb_return_profiles, CurbReturnProfiles, add_section_data_band_label_group, add_alignment_label_group, AlignmentGroupLabel, AlignmentLabelGroup, AlignmentLabelGroupKind, LabelKeyValue, LabelOverrideProperty, LabelOverrideValue, auto_feature_line_vertices, add_tin_surface_with_hidden, add_tin_surface_hidden,
     stormwater_component_versions, stormwater_model_context, stormwater_schema_root,
-    StormWaterComponentContext, StormWaterComponentVersions, StormWaterModelContext};
+    StormWaterComponentContext, StormWaterComponentVersions, StormWaterModelContext, add_valignment_curve_label_group, CurveKind, CurveLabelGroup, ClassRun, default_class_run, add_valignment_station_label_group, StationLabelGroup, StationLabelGroupKind};
 pub use corridor::{CorridorBaseline, CorridorBoundary, CorridorDefinition, CorridorRegion, CorridorSurfaceDefinition, CurveStations, RegionFrequency, RegionTarget, TargetCurveStations, TargetKind};
 pub use grading::{CriteriaValue, GradingCriteria, GradingEntity, GradingGroup, GradingGroupRecord, GradingGroupTree};
 pub use intersection::IntersectionLayout;
-pub use labels::{parse_format, property, LabelDimensionAnchor, LabelPart, LabelText};
+pub use labels::{parse_format, property, LabelDimensionAnchor, LabelPart, LabelText, LabelGroupRecord, LabelGroupSettings, LabelGroupLabel, LabelNode, LabelProperty, LabelOverride, LabelOverrideBlock, LabelValue, GeometryPointRef};
 pub use section_bands::{BandKeyValue, SectionDataBandGroup, SectionDataBandLabel};
 pub use label_style::{LabelArrowComponent, LabelBlockComponent, LabelBorder, LabelDraggedState, LabelIteratorComponent, LabelLeader, LabelLineComponent, LabelStyleSettings, LabelTextComponent, LabelTickComponent};
 pub use network::{PartField, PressurePipe, PressurePort};
@@ -160,6 +160,21 @@ pub const ENTITY_CLASSES: &[(&str, &str, CivilKind)] = &[
     (
         "AECC_VALIGNMENT_CRESTCURVE_LABEL_GROUP",
         "AeccDbVAlignmentCrestCurveLabeling",
+        CivilKind::Label,
+    ),
+    (
+        "AECC_VALIGNMENT_STATION_LABEL_GROUP",
+        "AeccDbVAlignmentStationLabeling",
+        CivilKind::Label,
+    ),
+    (
+        "AECC_VALIGNMENT_MINOR_STATION_LABEL_GROUP",
+        "AeccDbVAlignmentMinorStationLabeling",
+        CivilKind::Label,
+    ),
+    (
+        "AECC_VALIGNMENT_HAGEOMPOINT_LABEL_GROUP",
+        "AeccDbVAlignmentHAGeomPointLabeling",
         CivilKind::Label,
     ),
     (
@@ -610,13 +625,21 @@ impl ArchEntityData {
         labels::anchor(data, start, end, projection)
     }
 
-    /// Stations a Civil 3D label group places labels at, in order.
+    /// Stations a Civil 3D label group places labels at, in order. The
+    /// station label groups (`AECC_ALIGNMENT_STATION_LABEL_GROUP` and the
+    /// profile's `AECC_VALIGNMENT_STATION_LABEL_GROUP`, with their minor
+    /// station groups) and the profile curve/PVI/line groups read here;
+    /// a group whose labels name no station (the geometry point groups)
+    /// stays empty.
     pub fn label_stations(&self) -> Vec<f64> {
         if self.civil_kind() != Some(CivilKind::Label) {
             return Vec::new();
         }
         self.main_stream()
             .and_then(|(data, start, end)| {
+                // The alignment station groups close their settings with a
+                // range and an increment (see `group_stations`); the
+                // profile station groups go straight to their class run.
                 if matches!(self.dxf_name.as_str(), "AECC_ALIGNMENT_STATION_LABEL_GROUP" | "AECC_ALIGNMENT_MINOR_STATION_LABEL_GROUP") {
                     labels::group_stations(data, start, end)
                 } else {
@@ -691,6 +714,18 @@ impl ArchEntityData {
         labels::dimension_anchor(data, start, end)
     }
 
+    /// A geometry point label group's labels' geometry point references
+    /// (see [`GeometryPointRef`]): the alignment element each label
+    /// anchors and which of its begin/end the label names; empty on
+    /// every other class.
+    pub fn label_geometry_point_refs(&self) -> Vec<GeometryPointRef> {
+        if self.dxf_name != "AECC_VALIGNMENT_HAGEOMPOINT_LABEL_GROUP" {
+            return Vec::new();
+        }
+        let Some((data, start, end)) = self.main_stream() else { return Vec::new() };
+        labels::geometry_point_refs(data, start, end).unwrap_or_default()
+    }
+
     /// Ids of the profile entities a profile label group
     /// (`AECC_VALIGNMENT_*_LABEL_GROUP`) labels; see
     /// [`Self::profile_entity_ids`].
@@ -701,6 +736,25 @@ impl ArchEntityData {
         self.main_stream()
             .and_then(|(data, start, end)| labels::labelled_entity_ids(data, start, end))
             .unwrap_or_default()
+    }
+
+    /// A label group's whole record, lossless (see [`LabelGroupRecord`]);
+    /// `None` for a form the grammar does not map (an unknown class tag
+    /// or property type, non-UTF-16 text, a color key with an index word,
+    /// a record whose close does not fit).
+    pub fn label_group_record(&self) -> Option<LabelGroupRecord> {
+        self.label_group_record_at().map(|(r, _, _)| r)
+    }
+
+    /// [`Self::label_group_record`] with the class body's bit range in
+    /// [`arch::ArchEntityData::raw_dwg_data`].
+    pub fn label_group_record_at(&self) -> Option<(LabelGroupRecord, usize, usize)> {
+        if self.civil_kind() != Some(CivilKind::Label) {
+            return None;
+        }
+        let (data, start, end) = self.main_stream()?;
+        let record = labels::record_full(data, start, end)?;
+        Some((record, start, end))
     }
 
     /// Every entity id a profile label group's records name, with its bit
@@ -994,20 +1048,115 @@ impl ArchEntityData {
         bits.bit_long()
     }
 
-    /// Name and description of a feature line.
+    /// Name and description of a feature line. Records the application
+    /// itself left unnamed read `("", "")` — the name slot is genuinely
+    /// empty there, not a missed read: the corpus's 30
+    /// `AECC_FEATURE_LINE` records (Grading-3/3A/4/5/6/7/8,
+    /// Assembly-3a) all keep one text form
+    ///
+    /// ```text
+    /// "AeccImpFeatureLine", description, second reserved text, name
+    /// ```
+    ///
+    /// with both middle texts empty on every record and the name empty
+    /// on 25 of them (Grading-3A's 12, Grading-3's "ABC 1"/"ABC
+    /// 2"/"CDEF 1", Assembly-3a's "Existing Road EOP" and Grading-6's
+    /// line are the named five); the text stream holds exactly these
+    /// four strings, so nothing is left unread. Which of the two middle
+    /// slots carries the description and which a created-by name the
+    /// corpus cannot tell — both empty throughout (the record precedents
+    /// that do carry a created-by name — the surface's, the alignment's —
+    /// store it before the name too, never after).
     pub fn feature_line_name(&self) -> Option<(String, String)> {
         if self.dxf_name != "AECC_FEATURE_LINE" {
             return None;
         }
-        // The class name, the description twice, then the name; without a
-        // description only the name.
+        // The record opens with its schema's class name (as
+        // [`Self::face_name`] gates on "AeccImpFace"); past it the
+        // description, the second reserved text, and the name sit in
+        // fixed slots. A record without the class-name head, or with an
+        // empty name slot, reads as unnamed — never a scan past the
+        // slots.
         let strings = self.decode().strings;
-        let texts: Vec<&String> = strings.iter().skip(1).filter(|s| !s.is_empty()).collect();
-        Some(match texts.as_slice() {
-            [description, _, name, ..] => ((*name).clone(), (*description).clone()),
-            [name] => ((*name).clone(), String::new()),
-            _ => (String::new(), String::new()),
-        })
+        (strings.first().map(String::as_str) == Some("AeccImpFeatureLine"))
+            .then(|| {
+                (
+                    strings.get(3).cloned().unwrap_or_default(),
+                    strings.get(1).cloned().unwrap_or_default(),
+                )
+            })
+    }
+
+    /// Site container (`AECC_FEATURE_STYLE`) of a corridor-generated
+    /// feature line (`AECC_AUTO_FEATURE_LINE`). The class shares the
+    /// regular feature line's envelope: body handles null, then the site
+    /// container twice (an `AECC_FEATURELINE_STYLE` handle may follow).
+    ///
+    /// Census (the 161 Civil Tutorials Drawings, 2026-11-28): the class
+    /// occurs only in Corridor-2a/2b, one record each, byte-identical —
+    /// its container is the "Corridor Targets" site's (handle 0x1306,
+    /// owner the parcel 0x1305).
+    pub fn auto_feature_line_container(&self) -> Option<u64> {
+        if self.dxf_name != "AECC_AUTO_FEATURE_LINE" {
+            return None;
+        }
+        self.decode().handles.iter().copied().find(|h| *h != 0)
+    }
+
+    /// The auto feature line's edge in its site container's
+    /// [`Topology`] (see [`Self::auto_feature_line_container`]). The
+    /// record keeps no geometry; like the regular feature line it names
+    /// the container edge that carries its points.
+    ///
+    /// The class body opens with the shared civil header, then the feature
+    /// line family schema `BL 0x10025F04` and a 6-bit form word:
+    ///
+    /// * form `0b01_0101` (keyed, the corridor records' form): 8-bit key
+    ///   count, that many keys ([`alignment::key`]), a closing `BL`, then
+    ///   121 raw bits — the prefix the parcels use;
+    /// * form `0b01_0010` (Civil 3D 2013): 128 raw bits.
+    ///
+    /// Both then read `BL 0, BL edge`. After the edge the corridor record
+    /// carries a 103-bit unnamed tail (compare the site containers' unnamed
+    /// record tail); this reads only the head, so the tail needs no mapping.
+    /// `None` on any other form word, a non-zero first long, or a refused
+    /// key — the keyed prefix's grammar is the parcels'.
+    pub fn auto_feature_line_edge(&self) -> Option<i32> {
+        if self.dxf_name != "AECC_AUTO_FEATURE_LINE" {
+            return None;
+        }
+        let (data, start, end) = self.main_stream()?;
+        let mut b = bits::Bits::new(data, start, end);
+        for _ in 0..6 {
+            b.bit_long()?;
+        }
+        match b.bits_value(6)? {
+            alignment::KEYED => {
+                for _ in 0..b.bits_value(8)? {
+                    alignment::key(&mut b)?;
+                }
+                b.bit_long()?;
+                b.pos += 121;
+            }
+            0b01_0010 => b.skip(128)?,
+            _ => return None,
+        }
+        (b.bit_long()? == 0).then_some(())?;
+        b.bit_long()
+    }
+
+    /// Name and creator of a corridor-generated feature line
+    /// (`AECC_AUTO_FEATURE_LINE`). The class writes the name at string 4
+    /// and the creating user at string 3, after the class tag string
+    /// (`AeccImpAutoFeatureLine`) and two empties — one position later than
+    /// the regular feature line, which has no creator.
+    pub fn auto_feature_line_name(&self) -> Option<(String, String)> {
+        if self.dxf_name != "AECC_AUTO_FEATURE_LINE" {
+            return None;
+        }
+        let strings = self.decode().strings;
+        (strings.first().map(String::as_str) == Some("AeccImpAutoFeatureLine"))
+            .then(|| (strings.get(4).cloned().unwrap_or_default(), strings.get(3).cloned().unwrap_or_default()))
     }
 
     /// Name and description of a site or parcel (`AECC_PARCEL`).
@@ -1614,6 +1763,18 @@ impl ArchObject {
         topology::topology(data, start, end)
     }
 
+    /// The vertices of the edge with id `edge` in a site container
+    /// (`AECC_FEATURE_STYLE`) — the corridor-target containers an auto
+    /// feature line (`AECC_AUTO_FEATURE_LINE`) names included, whose
+    /// count-form edges head [`Self::topology`] reads. `None` when the
+    /// record is not a container, its topology does not read, or it keeps
+    /// no edge with `edge`'s id.
+    pub fn corridor_edge_vertices(&self, edge: i32) -> Option<Vec<TopologyVertex>> {
+        let topology = self.topology()?;
+        let index = topology.edge_ids.iter().position(|id| *id == edge)?;
+        topology.edges.into_iter().nth(index)
+    }
+
     /// The feature-line topology of a site container
     /// (`AECC_FEATURE_STYLE`): one edge per feature line, not split where
     /// lines cross. This reads through [`Self::topology`]: on a site that
@@ -1631,6 +1792,20 @@ impl ArchObject {
     /// imported (`AeccImpFeatureLine`) keeps no edge word in its own
     /// record, so it decodes to `None` even where the site's graph holds
     /// its edge — handle 0xC88 on the Grading-4 and Grading-5 drawings.
+    ///
+    /// Parcel sites record two container forms. A parcel site the
+    /// application wrote with the standard graph (Parcel-1B: 13 edges,
+    /// Parcel-1E: 82, Parcel-3A: 80) reads through this walk. A parcel
+    /// site the application stores as interaction pieces keeps no graph
+    /// at all — the `BL 0x80000001` gate word never occurs in the
+    /// record; after the elevation-point table (whose entries carry the
+    /// parcel-site point form 15) the container lists interaction
+    /// records (kind 0 elements, frames unmapped) and the walk refuses
+    /// there: Labels-Parcels `Site` (54 parcels), Parcel-1C/1D/2A/2B/2C.
+    /// The stored pieces' geometry agrees with the lot lines' own
+    /// coordinates (56 bit-exact coordinate hits against the
+    /// Parcel-2C manifest), so the graph's absence is a recorded form,
+    /// not missing data.
     pub fn feature_line_topology(&self) -> Option<Topology> {
         if !self.dxf_name.eq_ignore_ascii_case("AECC_FEATURE_STYLE") {
             return None;

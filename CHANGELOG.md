@@ -2,6 +2,60 @@
 
 ### Unreleased
 
+- **Civil: the parcel-site containers' elevation-point tables read** - The
+  site containers of the parcel drawings record their elevation-point
+  table entries in the unmapped "form 15"; it is the parcel-site point
+  form and its frame is the recorded 22/24 frame bit for bit (the form
+  word the only difference — 41/41 recorded entries across the
+  Labels-Parcels, Parcel-1C/1D/2A/2B/2C sites). `topology` now walks
+  those containers' tables (Labels-Parcels `Site`: 13 entries,
+  Parcel-2C `Subdivision A`: 9) and refuses only at the interaction
+  records that follow: those six parcel sites keep NO site graph in the
+  container at all (the `BL 0x80000001` gate word never occurs in the
+  record) — the graph form exists on the parcel sites written as a
+  graph (Parcel-1B: 13 edges, Parcel-1E: 82, Parcel-3A: 80), which read
+  unchanged. Pinned bit for bit on the recorded containers.
+
+### 0.6.9
+
+- **Display compiler and renderer (`render`, feature `render`)** - `compile`
+  turns a `CadDocument` into a camera-independent `Scene`, resolving visual
+  style, layer colour, linetype, and block inserts. Every built-in AutoCAD
+  visual style has a recipe in `StandardVisualStyle`; viewport render modes
+  and named `VisualStyle` objects select them. `Renderer` draws the scene
+  with wgpu, natively and in WebAssembly. ACIS solids, regions, bodies, and
+  surfaces are faceted from their B-rep, including trimmed curved surfaces.
+  Text whose SHX or TrueType file is missing is drawn with the built-in
+  single-stroke font `acadrust.shx` (`assets/fonts`).
+- **GLB export (`io::export::gltf`, feature `export`)** - `export_document`
+  writes the lit fills of a compiled scene (solids, regions, bodies,
+  surfaces, meshes, polyface and polygon meshes) as binary glTF 2.0: one
+  material per layer, colour, and opacity, metre units, Y up, box-projected
+  UVs, and an `ExportReport` of every dropped or fallback entity.
+  `GlbOptions::material_xdata` names materials after a string in the given
+  XDATA applications (`extras.xdataMaterial`, `extras.xdataMaterialSource`).
+  `export_document_by_entity` and `assemble_glb` build node trees, and
+  `split` cuts a fused solid into members along planes.
+- **`dwg2glb`, `render_view`, and `solidtoglb` examples** - `dwg2glb`
+  converts a drawing or a folder of drawings to GLB with a JSON report per
+  drawing; `render_view` is a native pan-and-zoom viewer with entity
+  picking; `solidtoglb` assembles a hardware library's part drawings into
+  one GLB per product variant, with optional member split rules.
+- **Browser viewer (`web/`)** - A WebAssembly harness for the renderer that
+  uses the same compile and draw path as the native viewer. It is not
+  published.
+- **Interchange scene (`io::interchange`, feature `import`)** - A neutral
+  mesh scene (named nodes in a hierarchy, shared meshes with normals, UVs,
+  and material groups, PBR materials, unit and up axis) read straight from
+  STL, OBJ (+MTL), FBX, COLLADA, and glTF / GLB, without a `CadDocument` in
+  between, and written to GLB, glTF (+`.bin`), OBJ (+MTL), binary STL,
+  COLLADA, and ASCII FBX 7.4. With `export`, DWG / DXF go through the GLB
+  export, one node per block insert and one per layer.
+  `scene_to_document` builds a `CadDocument` from a scene.
+- **`meshconv` example** - Any of the formats above to any writable one,
+  with `--units`, `--up`, `--tolerance`, `--progress`, and a JSON report.
+- **`export_document_parts`** - One compile, one GLB per top-level entity,
+  plus the drawing's skipped and fallback entities.
 - **Fix: a plot style's lineweight number picks the table entry before it** - `PlotStyleTable::resolve_lineweight` read entry N of the lineweight list for a style numbered N. The plot style editor lists "Use object lineweight" first and the table's widths after it, so style N now reads entry N - 1: style 1 gives the first width, the last width is reachable, and 0, 255 and a number past the list still keep the object's lineweight.
 - **Survey figures carry their elevation range and traverse** - A survey
   figure's (`AECC_SVFIGURE`) graphic-image section draws the figure's XY
