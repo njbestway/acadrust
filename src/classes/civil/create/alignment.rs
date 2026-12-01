@@ -19,6 +19,8 @@ const ARC: i32 = 258;
 const BETWEEN_LINES: i32 = 29;
 /// Constraint of a fixed arc (an offset alignment's arcs).
 const FIXED_ARC: i32 = 2;
+/// Constraint of a best-fit arc's regression record.
+const BEST_FIT_ARC: i32 = 46;
 /// Element kind and constraint of a widening transition of an offset
 /// alignment (its points).
 const TRANSITION: i32 = 267;
@@ -30,6 +32,10 @@ const SCS_BETWEEN_LINES: i32 = 0;
 const SPIRAL_DEFINITION: i32 = 256;
 /// Element kind of a spiral.
 const SPIRAL: i32 = 259;
+/// Element kind of a floating spiral-spiral-curve leaving the curve
+/// before it (its constraint 1; the record body opens with an unnamed
+/// long the reader skips).
+const FLOATING_SPIRAL_SPIRAL_CURVE: i32 = 266;
 /// Flags of an arc edge in the companion topology, besides the line flags.
 pub(super) const ARC_EDGE: i32 = 0x010F_0000;
 
@@ -64,6 +70,22 @@ pub enum VertexCurve {
     /// whose stored ends stand at the arc's ends (the application solves
     /// its tangent points on the two lines).
     FreeArc(f64),
+    /// A best-fit arc replayed as its primitives, ending the alignment:
+    /// the fixed arc of the fit through `start`, `mid` and `end` (the
+    /// regression's circle; `start` stands where the line before meets
+    /// it), then the recorded floating spiral-spiral-curve that leaves the
+    /// fit where its chain reaches the last vertex (spiralling out of the
+    /// fit, reversing into an arc of `curve_radius` there). The leave
+    /// point solves from the last vertex, the way the pair solves in a
+    /// record, and is the fixed arc's stored end.
+    BestFitArcTo {
+        start: Vector2,
+        mid: Vector2,
+        end: Vector2,
+        spiral_out: f64,
+        spiral_in: f64,
+        curve_radius: f64,
+    },
 }
 
 impl VertexCurve {
@@ -74,7 +96,7 @@ impl VertexCurve {
     /// A curve that replaces the segment after its vertex instead of
     /// fitting at the vertex itself.
     pub(super) fn spans(self) -> bool {
-        matches!(self, VertexCurve::FixedArc { .. } | VertexCurve::FreeArc(_))
+        matches!(self, VertexCurve::FixedArc { .. } | VertexCurve::FreeArc(_) | VertexCurve::BestFitArcTo { .. })
     }
 
     fn valid(self) -> bool {
@@ -84,6 +106,12 @@ impl VertexCurve {
             VertexCurve::Arc(r) | VertexCurve::FreeArc(r) => positive(r),
             VertexCurve::SpiralCurveSpiral { spiral_in, radius, spiral_out } => positive(spiral_in) && positive(radius) && positive(spiral_out),
             VertexCurve::FixedArc { mid } => mid.x.is_finite() && mid.y.is_finite(),
+            VertexCurve::BestFitArcTo { start, mid, end, spiral_out, spiral_in, curve_radius } => {
+                [start, mid, end].iter().all(|p| p.x.is_finite() && p.y.is_finite())
+                    && positive(spiral_out)
+                    && positive(spiral_in)
+                    && positive(curve_radius)
+            }
         }
     }
 }
@@ -110,7 +138,9 @@ pub(super) fn elements(vertices: &[Vector2], curves: &[VertexCurve]) -> Vec<Alig
         }
     }
     // The station walk: every written line, then the curve at its end
-    // vertex.
+    // vertex — the steps in station order (a best-fit group writes two
+    // records: the fit's fixed arc, then the floating spiral-spiral-curve
+    // running to the last vertex).
     let mut steps: Vec<(bool, usize)> = Vec::new();
     for j in 0..n {
         if !dropped[j] {
@@ -120,43 +150,86 @@ pub(super) fn elements(vertices: &[Vector2], curves: &[VertexCurve]) -> Vec<Alig
             steps.push((false, j));
         }
     }
-    let mut line_id = 0i16;
-    let mut curve_id = steps.iter().filter(|(line, _)| *line).count() as i16;
-    let mut id_of = |line: bool| {
-        if line {
-            line_id += 1;
-            line_id
-        } else {
-            curve_id += 1;
-            curve_id
-        }
-    };
-    // Links in station order (a curve between two written lines links to
-    // them and nothing between), ids and records in the crate's order: the
-    // lines first, then the curves.
-    let ids: Vec<i16> = steps.iter().map(|(line, _)| id_of(*line)).collect();
-    let mut walked: Vec<AlignmentElement> = steps
+    let step_kinds: Vec<Vec<AlignmentElementKind>> = steps
         .iter()
-        .enumerate()
-        .map(|(k, (line, j))| {
-            let kind = if *line {
-                AlignmentElementKind::FixedLine { start: vertices[*j], end: vertices[*j + 1] }
+        .map(|(line, j)| {
+            if *line {
+                vec![AlignmentElementKind::FixedLine { start: vertices[*j], end: vertices[*j + 1] }]
             } else {
                 match curves[*j] {
-                    VertexCurve::Arc(radius) | VertexCurve::FreeArc(radius) => AlignmentElementKind::FreeArc { radius },
-                    VertexCurve::SpiralCurveSpiral { spiral_in, radius, spiral_out } => AlignmentElementKind::FreeSpiralCurveSpiral { spiral_in, radius, spiral_out },
-                    VertexCurve::FixedArc { mid } => AlignmentElementKind::FixedArc { start: vertices[*j + 1], mid, end: vertices[*j + 2] },
-                    VertexCurve::None => AlignmentElementKind::FreeLine,
+                    VertexCurve::Arc(radius) | VertexCurve::FreeArc(radius) => vec![AlignmentElementKind::FreeArc { radius }],
+                    VertexCurve::SpiralCurveSpiral { spiral_in, radius, spiral_out } => vec![AlignmentElementKind::FreeSpiralCurveSpiral { spiral_in, radius, spiral_out }],
+                    VertexCurve::FixedArc { mid } => vec![AlignmentElementKind::FixedArc { start: vertices[*j + 1], mid, end: vertices[*j + 2] }],
+                    // The fit's stored three points; where the tail leaves
+                    // the fit solves from the last vertex (the recorded
+                    // design's junction), and the tail ends there.
+                    VertexCurve::BestFitArcTo { start, mid, end, spiral_out, spiral_in, curve_radius } => {
+                        let Some((center, radius, ccw)) = super::super::alignment::circle(start, mid, end) else {
+                            return Vec::new();
+                        };
+                        let Some(sweep) = super::super::alignment::reverse_curve_leave(center, radius, ccw, start, spiral_out, spiral_in, curve_radius, vertices[*j + 2]) else {
+                            return Vec::new();
+                        };
+                        let a = (start.y - center.y).atan2(start.x - center.x) + if ccw { sweep } else { -sweep };
+                        let leave = Vector2::new(center.x + radius * a.cos(), center.y + radius * a.sin());
+                        vec![
+                            AlignmentElementKind::FixedArc { start, mid, end: leave },
+                            AlignmentElementKind::FloatingSpiralSpiralCurve { spiral_out, spiral_in, radius: curve_radius, end: vertices[*j + 2] },
+                        ]
+                    }
+                    VertexCurve::None => Vec::new(),
                 }
-            };
-            AlignmentElement {
-                id: ids[k],
-                previous: if k == 0 { 0 } else { ids[k - 1] },
-                next: if k + 1 == steps.len() { 0 } else { ids[k + 1] },
-                kind,
             }
         })
         .collect();
+    // The ids: every line, then the curves (the crate's record order),
+    // both in station order; links run along the path.
+    let lines: usize = step_kinds.iter().filter(|k| matches!(k.first(), Some(AlignmentElementKind::FixedLine { .. }))).count();
+    let mut line_id = 0i16;
+    let mut curve_id = lines as i16;
+    let ids: Vec<Vec<i16>> = step_kinds
+        .iter()
+        .map(|k| {
+            if matches!(k.first(), Some(AlignmentElementKind::FixedLine { .. })) {
+                line_id += 1;
+                vec![line_id]
+            } else {
+                (0..k.len())
+                    .map(|_| {
+                        curve_id += 1;
+                        curve_id
+                    })
+                    .collect()
+            }
+        })
+        .collect();
+    let flat: Vec<(AlignmentElementKind, i16)> = step_kinds
+        .iter()
+        .zip(&ids)
+        .flat_map(|(kinds, ids)| kinds.iter().zip(ids).map(|(kind, id)| (kind.clone(), *id)).collect::<Vec<_>>())
+        .collect();
+    // Chain the links over the flattened station order.
+    let mut walked: Vec<AlignmentElement> = flat
+        .into_iter()
+        .scan(0i16, |prev, (kind, id)| {
+            let e = AlignmentElement {
+                id,
+                previous: *prev,
+                next: 0,
+                kind: kind.clone(),
+            };
+            *prev = id;
+            Some(e)
+        })
+        .collect();
+    for i in 0..walked.len() {
+        if i > 0 {
+            walked[i - 1].next = walked[i].id;
+        }
+        if i + 1 == walked.len() {
+            walked[i].next = 0;
+        }
+    }
     walked.sort_by_key(|e| e.id);
     walked
 }
@@ -247,6 +320,24 @@ pub(super) fn solve(vertices: &[Vector2], curves: &[VertexCurve], elements: &[Al
                 let turn = u.cross(&v).atan2(u.dot(&v));
                 (turn.abs() > 1e-9 && turn.abs() < std::f64::consts::PI - 1e-9).then_some(())?;
             }
+            // The replayed best-fit group ends the alignment at the last
+            // vertex, its fit's three points leave the chord, its tail
+            // carries positive lengths and a positive radius, and its
+            // arc's start lies on the line before it — the junction is
+            // the fit's tangent foot there, so the companion path has no
+            // gap.
+            VertexCurve::BestFitArcTo { start, mid, end, spiral_out, spiral_in, curve_radius } => {
+                let positive = |v: f64| v.is_finite() && v > 0.0;
+                (c.valid() && j + 2 == vertices.len() - 1 && positive(spiral_out) && positive(spiral_in) && positive(curve_radius)).then_some(())?;
+                ((mid - start).cross(&(end - start)).abs() > 1e-9 * scale).then_some(())?;
+                let i = (0..=j).rev().find(|i| !at(*i))?;
+                let (a, b) = (vertices[i], vertices[i + 1]);
+                let along = b - a;
+                let len = along.length();
+                (len > 0.0 && along.cross(&(start - a)).abs() <= 1e-9 * scale * len).then_some(())?;
+                let foot = (start - a).dot(&along);
+                (foot >= -1e-9 * scale * len && foot <= len * len + 1e-9 * scale * len).then_some(())?;
+            }
         }
     }
     let pieces = pieces_with_curvature(elements);
@@ -256,6 +347,8 @@ pub(super) fn solve(vertices: &[Vector2], curves: &[VertexCurve], elements: &[Al
             VertexCurve::None => 0,
             VertexCurve::Arc(_) | VertexCurve::FreeArc(_) | VertexCurve::FixedArc { .. } => 1,
             VertexCurve::SpiralCurveSpiral { .. } => 3,
+            // The fit's arc, its two spirals and the tail's arc.
+            VertexCurve::BestFitArcTo { .. } => 4,
         })
         .sum();
     let mut path: Vec<PathPoint> = Vec::new();
@@ -680,6 +773,64 @@ fn lead_arcs(doc: &CadDocument, alignment: Handle) -> Vec<LeadArc> {
 /// and keeps its parameters in a text of the record's second key.
 #[allow(clippy::too_many_arguments)]
 pub fn add_curb_return_with(doc: &mut CadDocument, name: &str, incoming: Handle, offset_in: f64, outgoing: Handle, offset_out: f64, forward: bool, curve: CurbReturnCurve, overlaps: (f64, f64), layer: Option<&str>) -> Result<Handle, DxfError> {
+    let solved = solve_curb_return(doc, name, incoming, offset_in, outgoing, offset_out, forward, curve, overlaps)?;
+    write_curb_return(doc, name, solved, None, layer)
+}
+
+/// The quadrant profile of a curb return (see
+/// [`add_curb_return_with_profile`]): its name, its PVIs (station,
+/// elevation; increasing, starting at station 0 and ending at the curb
+/// return's length), the vertical curve at each inner PVI (the
+/// application keeps a parabola over the exit region), and the lane
+/// offset profiles it joins (incoming, outgoing).
+#[derive(Clone, Debug)]
+pub struct CurbReturnProfile {
+    pub name: String,
+    pub pvis: Vec<Vector2>,
+    pub curves: Vec<super::profile::VerticalCurve>,
+    pub incoming: Handle,
+    pub outgoing: Handle,
+}
+
+/// [`add_curb_return_with`] with the curb return's quadrant profile: the
+/// form the application's intersection command writes when its curb
+/// return profiles setting is on (WC61; the width-shift curb-return
+/// harvest, 2026-11-30 — W1 default [tangent, tangent, parabola] over the
+/// exit region, W2's widened quadrant re-solved to [tangent, tangent,
+/// parabola, tangent]). `profile` is written joining the two lane offset
+/// profiles and the curb return's record lists it, tied to the curb
+/// return's start by its identifier. The profile must span the curb
+/// return: it starts at station 0 and ends at the curb return's length;
+/// its curves must fit on its tangents.
+#[allow(clippy::too_many_arguments)]
+pub fn add_curb_return_with_profile(doc: &mut CadDocument, name: &str, incoming: Handle, offset_in: f64, outgoing: Handle, offset_out: f64, forward: bool, curve: CurbReturnCurve, overlaps: (f64, f64), profile: &CurbReturnProfile, layer: Option<&str>) -> Result<Handle, DxfError> {
+    if profile.name.is_empty() {
+        return Err(invalid("a curb return profile needs a name"));
+    }
+    if profile.pvis.len() < 2 || profile.pvis.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) || profile.pvis.windows(2).any(|w| w[1].x <= w[0].x) {
+        return Err(invalid("a curb return profile needs two or more finite PVIs with increasing stations"));
+    }
+    if profile.curves.len() + 2 != profile.pvis.len() {
+        return Err(invalid("a curb return profile needs one curve (or none) per inner PVI"));
+    }
+    let is_profile = |h: Handle| matches!(doc.get_entity(h), Some(crate::entities::EntityType::Extended(x)) if matches!(&x.data, crate::entities::ExtendedEntityData::Arch(a) if a.dxf_name == "AECC_PROFILE"));
+    if !is_profile(profile.incoming) || !is_profile(profile.outgoing) {
+        return Err(invalid("a curb return profile joins two profiles"));
+    }
+    let solved = solve_curb_return(doc, name, incoming, offset_in, outgoing, offset_out, forward, curve, overlaps)?;
+    let tol = 1e-9 * solved.length.max(1.0);
+    if profile.pvis[0].x.abs() > tol || (profile.pvis[profile.pvis.len() - 1].x - solved.length).abs() > tol {
+        return Err(invalid("a curb return profile spans its curb return: it starts at station 0 and ends at the curb return's length"));
+    }
+    super::profile::check_curves_fit(&profile.pvis, &profile.curves)?;
+    write_curb_return(doc, name, solved, Some(profile), layer)
+}
+
+/// Solves a curb return between two roads (see [`add_curb_return`]): the
+/// offset lines' meeting, the curve group's shape, the connection
+/// block's values, the elements and the companion path.
+#[allow(clippy::too_many_arguments)]
+fn solve_curb_return(doc: &CadDocument, name: &str, incoming: Handle, offset_in: f64, outgoing: Handle, offset_out: f64, forward: bool, curve: CurbReturnCurve, overlaps: (f64, f64)) -> Result<SolvedCurbReturn, DxfError> {
     let positive = |v: f64| v.is_finite() && v > 0.0;
     let curve_ok = match curve {
         CurbReturnCurve::Arc(r) => positive(r),
@@ -932,6 +1083,26 @@ pub fn add_curb_return_with(doc: &mut CadDocument, name: &str, incoming: Handle,
         }
     };
     let connected = Connected { values, right, forward, outside_in: values[0] < 0.0, roads: [incoming.value(), outgoing.value()], curve, spiral_out, text, intersection: None };
+    Ok(SolvedCurbReturn { connected, elements, path, length: total })
+}
+
+/// What solving a curb return produced (see [`solve_curb_return`]): its
+/// connection block, its elements and companion path, and its length
+/// along the chain (the overlaps and the curve's).
+struct SolvedCurbReturn {
+    connected: Connected,
+    elements: Vec<AlignmentElement>,
+    path: Vec<PathPoint>,
+    /// The length along the chain: the overlaps and the curve's.
+    length: f64,
+}
+
+/// Writes the solved curb return as `name`, with the quadrant profile
+/// `profile` when given (written first; the alignment's record lists it,
+/// tied to the curb return's start by its identifier — the application's
+/// intersection command, WC61).
+fn write_curb_return(doc: &mut CadDocument, name: &str, solved: SolvedCurbReturn, profile: Option<&CurbReturnProfile>, layer: Option<&str>) -> Result<Handle, DxfError> {
+    let SolvedCurbReturn { connected, elements, path, .. } = solved;
     let layer = layer.unwrap_or("0");
     let layer_handle = doc.layers.get(layer).map(|l| l.handle).ok_or_else(|| invalid("layer does not exist"))?;
     if default_style(doc).is_none() || companion_node(doc).is_none() {
@@ -948,7 +1119,16 @@ pub fn add_curb_return_with(doc: &mut CadDocument, name: &str, incoming: Handle,
     write_companion(doc, companion, node, tag, handle, &path, &label, false)?;
     add_node_child(doc, node, tag as i32, companion, &label)?;
     let timing = Timing { connected: Some(connected), ..Timing::default() };
-    write_alignment_of(doc, common, name, &elements, style, companion.value(), 1, None, &[], &[], &[], &[], None, AlignmentKind::Centerline, &timing)
+    let (profiles, anchors) = match profile {
+        None => (Vec::new(), Vec::new()),
+        Some(p) => {
+            let ph = doc.allocate_handle();
+            let pid = super::profile::new_identifier(ph.value());
+            super::profile::write_curb_return_profile(doc, ph, &pid, handle, &p.name, &p.pvis, &p.curves, p.incoming, p.outgoing, None, Some(layer))?;
+            (vec![ph.value()], vec![anchor_at(&elements, 0.0, PROFILE_ANCHOR, pid, 0.0).ok_or_else(|| invalid("the curb return's start cannot be placed"))?])
+        }
+    };
+    write_alignment_of(doc, common, name, &elements, style, companion.value(), 1, None, &profiles, &anchors, &[], &[], None, AlignmentKind::Centerline, &timing)
 }
 
 /// An alignment's station equations and design speeds (station, speed,
@@ -1666,6 +1846,59 @@ pub(super) fn write_alignment_of(doc: &mut CadDocument, common: EntityCommon, na
                             w.write_bit_double(v);
                         }
                     }
+                    AlignmentElementKind::FloatingSpiralSpiralCurve { spiral_out, spiral_in, radius, end } => {
+                        curve(w, FLOATING_SPIRAL_SPIRAL_CURVE, line_flags, 1);
+                        ids(w);
+                        // The group's spiral definition (the clothoid code
+                        // the record's head carries).
+                        w.write_bit_long(SPIRAL_DEFINITION);
+                        for v in [spiral_out, spiral_in, radius] {
+                            w.write_bit_double(v);
+                        }
+                        point(w, end);
+                    }
+                    AlignmentElementKind::BestFitArc { radius, ref points, ref before_radius, ref after_radius } => {
+                        curve(w, ARC, line_flags, BEST_FIT_ARC);
+                        w.write_bit(false);
+                        ids(w);
+                        // The regression record, written back as it was
+                        // read: BS 0, the source-point count twice, then
+                        // one record per point — the point, the constant
+                        // 1.0, its offset, its projection — and a tail of
+                        // a one-bit 0, BS -193, nine BS 256 markers, the
+                        // point's zero-based source index and BS 0. After
+                        // the last record: the record's carried 79-bit
+                        // block, the fitted radius, and its carried
+                        // 162-bit run to the record's end (the decoded
+                        // source record holds data in both runs, so they
+                        // are written from it and nothing is invented).
+                        w.write_bit_short(0);
+                        let n = points.len().min(i16::MAX as usize) as i16;
+                        w.write_bit_short(n);
+                        w.write_bit_short(n);
+                        for (i, p) in points.iter().enumerate() {
+                            w.write_bit_double(p.point.x);
+                            w.write_bit_double(p.point.y);
+                            w.write_bit_double(1.0);
+                            w.write_bit_double(p.offset);
+                            w.write_bit_double(p.projection.x);
+                            w.write_bit_double(p.projection.y);
+                            if i + 1 == points.len() {
+                                bits(w, "01");
+                                bits(w, before_radius);
+                                w.write_bit_double(radius);
+                                bits(w, after_radius);
+                                break;
+                            }
+                            bits(w, "00");
+                            w.write_raw_short(-193);
+                            for _ in 0..9 {
+                                w.write_bit_short(256);
+                            }
+                            w.write_bit_short(i as i16);
+                            w.write_bit_short(0);
+                        }
+                    }
                     AlignmentElementKind::ThreeCenteredArc { arcs } => {
                         curve(w, TRANSITION, 2, 1);
                         ids(w);
@@ -2082,17 +2315,89 @@ pub fn add_alignment(doc: &mut CadDocument, name: &str, vertices: &[Vector2], la
 /// fixed arc through three points (`FixedArc`) or a free arc fitted
 /// between the lines (`FreeArc`) spans instead: it replaces the segment
 /// from this vertex to the next one, which gets no line, and runs from
-/// this vertex to the next vertex (the lines keep those ends). The curves
-/// must fit on the lines between them.
+/// this vertex to the next vertex (the lines keep those ends). A replayed
+/// best-fit group (`BestFitArcTo`) spans the same way and ends the
+/// alignment: the fit's fixed arc through its three stored points, then
+/// the recorded floating spiral-spiral-curve to the last vertex. The
+/// curves must fit on the lines between them.
 pub fn add_alignment_with_curves(doc: &mut CadDocument, name: &str, vertices: &[Vector2], curves: &[VertexCurve], layer: Option<&str>) -> Result<Handle, DxfError> {
     add_alignment_of_kind(doc, name, vertices, curves, AlignmentKind::Centerline, layer)
+}
+
+/// A decoded best-fit arc's regression, replayed as its record form: the
+/// fitted radius, every source point in regression order, and the
+/// record's two unmapped bit runs as read (`before_radius` between the
+/// last source point's terminator and the fitted radius, `after_radius`
+/// from the radius to the record's end — each bit as `0` / `1`). The
+/// corpus record (Align-4) holds data in both runs — not zeros — so the
+/// replay writes them back from the decoded record and the crate invents
+/// nothing: a regression without them (a hand-built one) is refused.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BestFitRegression {
+    pub radius: f64,
+    pub points: Vec<crate::classes::civil::BestFitPoint>,
+    pub before_radius: String,
+    pub after_radius: String,
+}
+
+/// [`add_alignment_with_curves`], with each best-fit group
+/// (`VertexCurve::BestFitArcTo`) recorded as its regression form:
+/// `regression` is the decoded best-fit record (the fitted radius and its
+/// source points) written back as it was read, so the application solves
+/// the replayed group the way it solves the drawing's own. The solve runs
+/// on the group's primitive fixed arc either way.
+pub fn add_alignment_with_best_fit_regression(doc: &mut CadDocument, name: &str, vertices: &[Vector2], curves: &[VertexCurve], regression: Option<&BestFitRegression>, layer: Option<&str>) -> Result<Handle, DxfError> {
+    add_alignment_of(doc, name, vertices, curves, AlignmentKind::Centerline, regression, layer)
+}
+
+/// The recorded elements with each best-fit group's fixed arc written as
+/// its regression form.
+fn with_record_regression(elements: &[AlignmentElement], regression: &BestFitRegression) -> Vec<AlignmentElement> {
+    elements
+        .iter()
+        .map(|e| {
+            let next = elements.iter().find(|n| n.id == e.next).map(|n| &n.kind);
+            match (&e.kind, next) {
+                (AlignmentElementKind::FixedArc { .. }, Some(AlignmentElementKind::FloatingSpiralSpiralCurve { .. })) => {
+                    AlignmentElement { kind: AlignmentElementKind::BestFitArc { radius: regression.radius, points: regression.points.clone(), before_radius: regression.before_radius.clone(), after_radius: regression.after_radius.clone() }, ..e.clone() }
+                }
+                _ => e.clone(),
+            }
+        })
+        .collect()
 }
 
 /// [`add_alignment_with_curves`] of type `kind`: a utility alignment, or a
 /// rail alignment with a positive track gauge.
 pub fn add_alignment_of_kind(doc: &mut CadDocument, name: &str, vertices: &[Vector2], curves: &[VertexCurve], kind: AlignmentKind, layer: Option<&str>) -> Result<Handle, DxfError> {
+    add_alignment_of(doc, name, vertices, curves, kind, None, layer)
+}
+
+fn add_alignment_of(doc: &mut CadDocument, name: &str, vertices: &[Vector2], curves: &[VertexCurve], kind: AlignmentKind, regression: Option<&BestFitRegression>, layer: Option<&str>) -> Result<Handle, DxfError> {
     if matches!(kind, AlignmentKind::Rail { gauge } if !(gauge.is_finite() && gauge > 0.0)) {
         return Err(invalid("a rail alignment needs a positive track gauge"));
+    }
+    // A best-fit group without its regression would write the fixed-arc
+    // primitives alone — the form the application cannot close (its own
+    // solve of the group runs from the regression record). Refuse it.
+    if regression.is_none() && curves.iter().any(|c| matches!(c, VertexCurve::BestFitArcTo { .. })) {
+        return Err(invalid("a best-fit arc needs its regression record (the application cannot close the primitive form)"));
+    }
+    if let Some(r) = regression {
+        // The regression is replayed as its record form: the reader
+        // refuses a record outside these bounds (1..=4096 source points,
+        // a positive fitted radius, both runs at their fixed widths), so
+        // a regression outside them writes a record the application
+        // cannot read back.
+        if !(r.radius.is_finite() && r.radius > 0.0) {
+            return Err(invalid("a best-fit regression needs a positive fitted radius"));
+        }
+        if !(1..=4096).contains(&r.points.len()) {
+            return Err(invalid("a best-fit regression needs 1..=4096 source points"));
+        }
+        if r.before_radius.len() != 79 || r.after_radius.len() != 162 || r.before_radius.chars().any(|c| c != '0' && c != '1') || r.after_radius.chars().any(|c| c != '0' && c != '1') {
+            return Err(invalid("a best-fit regression carries its record's 79-bit and 162-bit runs as read (each bit as '0' / '1')"));
+        }
     }
     if vertices.len() < 2 || vertices.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) || vertices.windows(2).any(|w| w[0] == w[1]) {
         return Err(invalid("an alignment needs two or more distinct finite vertices"));
@@ -2132,13 +2437,20 @@ pub fn add_alignment_of_kind(doc: &mut CadDocument, name: &str, vertices: &[Vect
     let label = new_name(handle.value());
     write_companion(doc, companion, node, tag, handle, &path, &label, false)?;
     add_node_child(doc, node, tag as i32, companion, &label)?;
-    write_alignment_of(doc, common, name, &elements, style, companion.value(), 1, None, &[], &[], &[], &[], None, kind, &Timing::default())
+    let recorded = regression.map(|r| with_record_regression(&elements, r)).unwrap_or_else(|| elements.clone());
+    write_alignment_of(doc, common, name, &recorded, style, companion.value(), 1, None, &[], &[], &[], &[], None, kind, &Timing::default())
 }
 
-/// A widening of an offset alignment: from the parent's station `start` it
-/// moves to `offset` (from the parent, negative to the left) over `entry`
-/// along the parent, keeps it to `end`, and comes back to the nominal
-/// offset over `exit` after `end`, by linear transitions.
+/// One widening of an offset alignment: from the parent's station `start`
+/// it moves to `offset` (from the parent, negative to the left) over
+/// `entry` along the parent, keeps it to `end`, and comes back over `exit`
+/// after `end`, by linear transitions. Chained widenings share the
+/// transition between them: when the next widening's entry ramp ends where
+/// this one's exit does (`start + entry` of the next == `end + exit` of
+/// this one), the application stores ONE transition joining the two
+/// regions' offsets (Align-6D), and so does this writer — give the next
+/// widening its `start` at this one's `end` (its own entry ramp replaces
+/// the shared stretch).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Widening {
     pub start: f64,
@@ -2170,11 +2482,13 @@ struct Stretch {
     widening: bool,
 }
 
-/// [`add_offset_alignment`] with `widenings` (in station order, apart, with
-/// their transitions within the range; a transition longer than 0 must lie
-/// on one line of the parent). Each widening is a region of its own with an
-/// element per parent element it covers; each transition is one element
-/// from where it starts to where it ends.
+/// [`add_offset_alignment`] with `widenings` (in station order, with their
+/// transitions within the range; chained widenings may share the transition
+/// between them, see [`Widening`]). Each widening is a region of its own
+/// with an element per parent element it covers; each transition is one
+/// element from where it starts to where it ends — a polyline over the
+/// parent's elements, sampled at the arc midpoints and the element
+/// boundaries it crosses, with the offset interpolated along the parent.
 pub fn add_offset_alignment_with_widenings(doc: &mut CadDocument, parent: Handle, name: &str, offset: f64, range: Option<(f64, f64)>, widenings: &[Widening], layer: Option<&str>) -> Result<Handle, DxfError> {
     write_offset_alignment(doc, parent, name, offset, range, widenings, layer, (0.0, false), None)
 }
@@ -2186,6 +2500,13 @@ pub fn add_offset_alignment_with_widenings(doc: &mut CadDocument, parent: Handle
 #[allow(clippy::too_many_arguments)]
 pub(super) fn add_kept_offset_alignment(doc: &mut CadDocument, parent: Handle, name: &str, offset: f64, range: Option<(f64, f64)>, speed: f64, style: Option<u64>, layer: Option<&str>) -> Result<Handle, DxfError> {
     write_offset_alignment(doc, parent, name, offset, range, &[], layer, (speed, true), style)
+}
+
+/// Pushes a widening's stretch, recording its index in the widening's
+/// slot table.
+fn push_slot(stretches: &mut Vec<Stretch>, s: &mut [usize; 4], at: usize, stretch: Stretch) {
+    stretches.push(stretch);
+    s[at] = stretches.len() - 1;
 }
 
 /// [`add_offset_alignment_with_widenings`]; `kept` is the own design speed
@@ -2219,17 +2540,46 @@ fn write_offset_alignment(doc: &mut CadDocument, parent: Handle, name: &str, off
         return Err(invalid("the range must run forward within the parent's stations"));
     }
     // The stretches in station order: nominal, entry, widening, exit, ...
+    // Chained widenings share the transition between them (the application
+    // stores one ramp per gap, Align-6D): when a widening's entry ramp ends
+    // at the previous widening's exit ramp (`start + entry == cursor`), the
+    // previous exit IS the transition and no entry is stored.
     let mut stretches = Vec::new();
+    let mut slots: Vec<[usize; 4]> = Vec::new();
     let mut cursor = s0;
     for w in widenings {
         let finite = [w.start, w.end, w.entry, w.exit].iter().all(|v| v.is_finite());
-        if !finite || w.entry < 0.0 || w.exit < 0.0 || w.start <= cursor + tol || w.start + w.entry >= w.end - tol || w.end + w.exit >= s1 - tol {
+        let full_start = w.start + w.entry;
+        // Only a widening after another can share the previous exit, and
+        // only when both ramps have length (a transition of length 0 is a
+        // jump at one station, never shared).
+        let previous_ramp = stretches.last().is_some_and(|st: &Stretch| st.to - st.from > tol);
+        let shared = previous_ramp && w.entry > tol && (full_start - cursor).abs() <= tol;
+        let apart = shared || w.start >= cursor - tol;
+        if !finite || w.entry < 0.0 || w.exit < 0.0 || !apart || full_start >= w.end - tol || w.end + w.exit >= s1 - tol {
             return Err(invalid("widenings must lie apart, in station order, with their transitions inside the range"));
         }
-        stretches.push(Stretch { from: cursor, to: w.start, offset, ramp: None, widening: false });
-        stretches.push(Stretch { from: w.start, to: w.start + w.entry, offset, ramp: Some(w.offset), widening: false });
-        stretches.push(Stretch { from: w.start + w.entry, to: w.end, offset: w.offset, ramp: None, widening: true });
-        stretches.push(Stretch { from: w.end, to: w.end + w.exit, offset: w.offset, ramp: Some(offset), widening: false });
+        let mut s = [0usize; 4];
+        if !shared {
+            if w.start > cursor + tol {
+                push_slot(&mut stretches, &mut s, 0, Stretch { from: cursor, to: w.start, offset, ramp: None, widening: false });
+            } else {
+                s[0] = stretches.len();
+            }
+            push_slot(&mut stretches, &mut s, 1, Stretch { from: w.start, to: full_start, offset, ramp: Some(w.offset), widening: false });
+        } else {
+            // The entry ramp is the previous exit's stretch, and it runs to
+            // THIS widening's offset (the transition joins the two
+            // regions' offsets, Align-6D: 24 to 42 over 450..550).
+            s[0] = stretches.len();
+            s[1] = stretches.len() - 1;
+            if let Some(exit) = stretches.last_mut() {
+                exit.ramp = Some(w.offset);
+            }
+        }
+        push_slot(&mut stretches, &mut s, 2, Stretch { from: full_start, to: w.end, offset: w.offset, ramp: None, widening: true });
+        push_slot(&mut stretches, &mut s, 3, Stretch { from: w.end, to: w.end + w.exit, offset: w.offset, ramp: Some(offset), widening: false });
+        slots.push(s);
         cursor = w.end + w.exit;
     }
     stretches.push(Stretch { from: cursor, to: s1, offset, ramp: None, widening: false });
@@ -2245,14 +2595,38 @@ fn write_offset_alignment(doc: &mut CadDocument, parent: Handle, name: &str, off
     for (si, st) in stretches.iter().enumerate() {
         if let Some(to_offset) = st.ramp {
             let (a, b) = (at(st.from, st.offset).ok_or_else(|| invalid("a transition cannot be placed"))?, at(st.to, to_offset).ok_or_else(|| invalid("a transition cannot be placed"))?);
-            if st.to - st.from > tol {
-                let mid = (st.from + st.to) / 2.0;
-                let line = spans.iter().find(|(e, from, ps)| matches!(e.kind, AlignmentElementKind::FixedLine { .. }) && mid >= *from && mid <= from + piece_length(&ps[0]));
-                if line.is_none_or(|(_, from, ps)| st.from < from - tol || st.to > from + piece_length(&ps[0]) + tol) {
-                    return Err(invalid("a transition must lie on one line of the parent"));
+            // A transition of length 0 is a jump at one station.
+            if st.to - st.from <= tol {
+                pieces.push((si, None, AlignmentElementKind::Points { points: vec![a, b] }, None, a.distance(&b)));
+                continue;
+            }
+            // The ramp over the parent's elements: the application stores
+            // the offset-interpolated points at the start, at every parent
+            // element's midpoint (when the ramp crosses an arc) and end,
+            // and at every parent boundary the ramp crosses (Align-6D: an
+            // arc-to-line ramp keeps start, the arc's midpoint, the
+            // boundary, its end; a line-to-arc ramp start, the boundary,
+            // the arc's midpoint, its end).
+            let along = |s: f64| st.offset + (to_offset - st.offset) * (s - st.from) / (st.to - st.from);
+            let mut points = vec![a];
+            for (e, from, ps) in &spans {
+                let length = piece_length(&ps[0]);
+                let lo = (st.from - from).max(0.0);
+                let hi = (st.to - from).min(length);
+                if hi - lo <= tol {
+                    continue;
+                }
+                if matches!(e.kind, AlignmentElementKind::FreeArc { .. }) {
+                    let mid = from + (lo + hi) / 2.0;
+                    points.push(at(mid, along(mid)).ok_or_else(|| invalid("a transition cannot be placed"))?);
+                }
+                if from + length < st.to - tol {
+                    points.push(at(from + length, along(from + length)).ok_or_else(|| invalid("a transition cannot be placed"))?);
                 }
             }
-            pieces.push((si, None, AlignmentElementKind::Points { points: vec![a, b] }, None, a.distance(&b)));
+            points.push(b);
+            let length: f64 = points.windows(2).map(|w| w[0].distance(&w[1])).sum();
+            pieces.push((si, None, AlignmentElementKind::Points { points }, None, length));
             continue;
         }
         for (e, from, ps) in &spans {
@@ -2303,9 +2677,16 @@ fn write_offset_alignment(doc: &mut CadDocument, parent: Handle, name: &str, off
         }
     }
     let mut next = base + in_range.len() as i32;
-    for w in 0..widenings.len() {
-        let (entry, wide, exit, after) = (4 * w + 1, 4 * w + 2, 4 * w + 3, 4 * w + 4);
-        for stretch in [wide, after] {
+    // The nominal stretch that follows each widening's exit (its pieces
+    // take the widening's ids).
+    let after = |exit: usize| -> Option<usize> {
+        stretches
+            .iter()
+            .enumerate()
+            .position(|(i, st)| i > exit && st.ramp.is_none() && !st.widening)
+    };
+    for s in slots.iter() {
+        for stretch in [Some(s[2]), after(s[3])].into_iter().flatten() {
             for (i, p) in pieces.iter().enumerate() {
                 if p.0 == stretch && ids[i].is_none() {
                     ids[i] = Some(next);
@@ -2313,8 +2694,12 @@ fn write_offset_alignment(doc: &mut CadDocument, parent: Handle, name: &str, off
                 }
             }
         }
-        for stretch in [entry, exit] {
-            if let Some(i) = pieces.iter().position(|p| p.0 == stretch) {
+        for stretch in [s[1], s[3]] {
+            if let Some((i, _)) = pieces
+                .iter()
+                .enumerate()
+                .find(|(i, p)| p.0 == stretch && ids[*i].is_none())
+            {
                 ids[i] = Some(next);
                 next += 1;
             }
@@ -2349,10 +2734,10 @@ fn write_offset_alignment(doc: &mut CadDocument, parent: Handle, name: &str, off
         .iter()
         .enumerate()
         .filter(|(_, st)| st.ramp.is_none())
-        .map(|(si, st)| {
+        .filter_map(|(si, st)| {
             let held: Vec<usize> = (0..count).filter(|i| pieces[*i].0 == si).collect();
-            let (first, last) = (held[0], held[held.len() - 1]);
-            OffsetRegionRecord { offset: st.offset, parent: (st.from, st.to), own: (own[first], own[last + 1]), widening: st.widening, first: ids[first], last: ids[last] }
+            let (first, last) = (*held.first()?, *held.last()?);
+            Some(OffsetRegionRecord { offset: st.offset, parent: (st.from, st.to), own: (own[first], own[last + 1]), widening: st.widening, first: ids[first], last: ids[last] })
         })
         .collect();
     let transitions: Vec<(f64, i32)> = stretches
@@ -3016,9 +3401,9 @@ mod tests {
         let v = [Vector2::new(0.0, 0.0), Vector2::new(100.0, 0.0), Vector2::new(200.0, 50.0)];
         let parent = add_alignment_with_curves(&mut doc, "AL1", &v, &[VertexCurve::Arc(169.4427190999918)], None).unwrap();
         let w = |start: f64, end: f64, entry: f64, exit: f64| Widening { start, end, offset: 15.0, entry, exit };
-        // Transitions longer than 0 must lie on one parent line; widenings
-        // keep the offset's side.
-        assert!(add_offset_alignment_with_widenings(&mut doc, parent, "X", 10.0, None, &[w(50.0, 90.0, 20.0, 0.0)], None).is_err());
+        // A transition may cross the parent's arc, and one of length 0 is a
+        // jump; widenings keep the offset's side.
+        assert!(add_offset_alignment_with_widenings(&mut doc, parent, "X0", 10.0, None, &[w(50.0, 90.0, 20.0, 0.0)], None).is_ok());
         assert!(add_offset_alignment_with_widenings(&mut doc, parent, "X", -10.0, None, &[w(20.0, 50.0, 0.0, 0.0)], None).is_err());
         let off = add_offset_alignment_with_widenings(&mut doc, parent, "OFF1", 10.0, None, &[w(20.0, 50.0, 10.0, 10.0)], None).unwrap();
         let path = std::env::temp_dir().join(format!("civil-alignment-widening-{}.dwg", std::process::id()));

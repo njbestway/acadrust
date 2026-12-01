@@ -97,8 +97,22 @@ struct LoopGeometry {
 /// API.  A solid or gradient HATCH returns an empty vector, matching native
 /// ACAD EXPLODE (the source object survives).
 pub(super) fn explode_hatch(hatch: &Hatch) -> Vec<EntityType> {
+    explode_hatch_bounded(hatch, MAX_HATCH_PATTERN_LINES).unwrap_or_default()
+}
+
+/// Most pattern lines (LINE and POINT parts) one patterned hatch explodes
+/// into, after AutoCAD's `HPMAXLINES` default. A denser pattern (a tiny
+/// pattern scale over a large boundary) is not generated at all: it would be
+/// solid black at any zoom that shows it, and without a bound one hatch could
+/// emit tens of millions of segments.
+pub(crate) const MAX_HATCH_PATTERN_LINES: usize = 1_000_000;
+
+/// [`explode_hatch`] with an explicit bound: `None` when the pattern needs
+/// more than `max_parts` parts (checked before the scan lines are listed and
+/// while they are walked, so nothing beyond the bound is built).
+pub(crate) fn explode_hatch_bounded(hatch: &Hatch, max_parts: usize) -> Option<Vec<EntityType>> {
     if hatch.is_solid || hatch.gradient_color.enabled || hatch.pattern.lines.is_empty() {
-        return Vec::new();
+        return Some(Vec::new());
     }
 
     let mut bounds = Bounds::empty();
@@ -112,7 +126,7 @@ pub(super) fn explode_hatch(hatch: &Hatch) -> Vec<EntityType> {
         .filter(|l| l.polygon.len() >= 3)
         .collect();
     if loops.is_empty() || !bounds.valid() {
-        return Vec::new();
+        return Some(Vec::new());
     }
 
     // DWG and DXF store the definition lines already rotated by
@@ -121,6 +135,10 @@ pub(super) fn explode_hatch(hatch: &Hatch) -> Vec<EntityType> {
     // values; 52/41/77 only describe them).  `Hatch::set_pattern_angle` and
     // `set_pattern_scale` keep that invariant, so the lines are used as
     // stored here.
+    // Spline edges are flattened once here: every scan line crosses them, and
+    // evaluating the NURBS again per scan line made a long spline boundary
+    // cost (scan lines x spans) evaluations.
+    let splines = spline_polylines(hatch);
     let mut result = Vec::new();
     for line in &hatch.pattern.lines {
         let dash_lengths: Vec<f64> = line
@@ -143,10 +161,10 @@ pub(super) fn explode_hatch(hatch: &Hatch) -> Vec<EntityType> {
             offset = Vector2::ZERO;
         }
         let origin = line.base_point;
-        let line_count = line_indices(origin, offset, &bounds);
+        let line_count = line_indices(origin, offset, dir, &bounds, max_parts)?;
         for index in line_count {
             let p = origin + offset * index as f64;
-            let intersections = line_intersections(hatch, p, dir);
+            let intersections = line_intersections(hatch, &splines, p, dir);
             if intersections.len() < 2 {
                 continue;
             }
@@ -168,12 +186,15 @@ pub(super) fn explode_hatch(hatch: &Hatch) -> Vec<EntityType> {
                         &normal_basis(hatch.normal),
                     );
                 } else {
-                    emit_dashes(&mut result, p, dir, ta, tb, &dash_lengths, hatch);
+                    emit_dashes(&mut result, p, dir, ta, tb, &dash_lengths, hatch, max_parts);
+                }
+                if result.len() > max_parts {
+                    return None;
                 }
             }
         }
     }
-    result
+    Some(result)
 }
 
 fn normal_basis(normal: Vector3) -> Matrix3 {
@@ -184,14 +205,28 @@ fn normal_basis(normal: Vector3) -> Matrix3 {
     })
 }
 
-fn line_indices(origin: Vector2, offset: Vector2, bounds: &Bounds) -> Vec<i64> {
-    if offset.length_squared() < EPS {
-        return vec![0];
+/// Scan line indices, or `None` when there would be more than `max_lines`.
+///
+/// Line `k` of a family runs through `origin + k * offset` along `dir`. The
+/// offset may slide along the line as well as across it (brick and stair
+/// patterns, any definition whose file offset has a non-zero delta-x), so
+/// the lines are counted across `dir`: only the part of the offset normal to
+/// the line spaces them.
+fn line_indices(
+    origin: Vector2,
+    offset: Vector2,
+    dir: Vector2,
+    bounds: &Bounds,
+    max_lines: usize,
+) -> Option<Vec<i64>> {
+    let normal = Vector2::new(-dir.y, dir.x);
+    let signed_spacing = offset.dot(&normal);
+    if offset.length_squared() < EPS || signed_spacing.abs() <= EPS * offset.length().max(1.0) {
+        // Every line of the family is the same line.
+        return Some(vec![0]);
     }
-    let spacing = offset.length();
-    // The projection of all boundary points onto the offset direction gives a
+    // The projection of the boundary extents across the lines gives a
     // tighter range than an arbitrary world-size cap.
-    let normal = offset.normalize();
     let corners = [
         bounds.min,
         Vector2::new(bounds.max.x, bounds.min.y),
@@ -201,24 +236,28 @@ fn line_indices(origin: Vector2, offset: Vector2, bounds: &Bounds) -> Vec<i64> {
     let mut lo = f64::INFINITY;
     let mut hi = f64::NEG_INFINITY;
     for c in corners {
-        let q = (c - origin).dot(&normal);
-        lo = lo.min(q);
-        hi = hi.max(q);
+        let index = (c - origin).dot(&normal) / signed_spacing;
+        lo = lo.min(index);
+        hi = hi.max(index);
     }
-    let first = (lo / spacing).floor() - 2.0;
-    let last = (hi / spacing).ceil() + 2.0;
+    let spacing = signed_spacing.abs();
+    let first = lo.floor() - 2.0;
+    let last = hi.ceil() + 2.0;
     // The indices count from the definition line's base point, which may lie
     // far away from the boundary, so bound the number of lines rather than
     // the index itself.  Degenerate or malformed offsets still produce a
     // finite result.
     let cap = (bounds.diagonal().max(1.0) / spacing).ceil() + 8.0;
     if !(first.is_finite() && last.is_finite() && last - first <= cap) {
-        return Vec::new();
+        return Some(Vec::new());
+    }
+    if last - first > max_lines as f64 {
+        return None;
     }
     // ACAD walks the visible scan lines from the positive offset side
     // toward the negative side (the order is observable in the generated
     // entity handles), so preserve that deterministic ordering.
-    (first as i64..=last as i64).rev().collect()
+    Some((first as i64..=last as i64).rev().collect())
 }
 
 fn emit_line(result: &mut Vec<EntityType>, a: Vector2, b: Vector2, hatch: &Hatch, basis: &Matrix3) {
@@ -249,6 +288,7 @@ fn emit_dashes(
     tb: f64,
     dashes: &[f64],
     hatch: &Hatch,
+    max_parts: usize,
 ) {
     let total: f64 = dashes.iter().map(|d| d.abs()).sum();
     if total <= EPS {
@@ -271,12 +311,19 @@ fn emit_dashes(
         element += 1;
     }
     let mut remaining = (dashes[element].abs() - phase).max(0.0);
-    while t < tb - EPS {
-        let next = (t + remaining).min(tb);
+    // Stops just past `max_parts`; the caller then gives the hatch up.
+    while t < tb - EPS && result.len() <= max_parts {
+        let end = t + remaining;
+        let next = end.min(tb);
         let value = dashes[element];
         if value > EPS {
             let basis = normal_basis(hatch.normal);
             emit_line(result, origin + dir * t, origin + dir * next, hatch, &basis);
+        }
+        if end > tb + EPS {
+            // The element runs past the boundary: whatever follows it (a dot
+            // in particular) lies outside.
+            break;
         }
         t = next;
         element = (element + 1) % dashes.len();
@@ -509,8 +556,54 @@ fn angle_on_arc(theta: f64, start: f64, end: f64, ccw: bool) -> bool {
     d <= sweep + INTERSECTION_EPS
 }
 
-fn line_intersections(hatch: &Hatch, p: Vector2, d: Vector2) -> Vec<f64> {
+/// Segments per bounding box of a [`SampledSpline`].
+const SPLINE_CHUNK: usize = 32;
+
+/// A spline edge flattened once, with one bounding box per run of
+/// [`SPLINE_CHUNK`] segments so a scan line skips the runs it cannot cross.
+struct SampledSpline {
+    points: Vec<Vector2>,
+    chunks: Vec<Bounds>,
+}
+
+impl SampledSpline {
+    fn new(points: Vec<Vector2>) -> Self {
+        let chunks = (0..points.len().saturating_sub(1))
+            .step_by(SPLINE_CHUNK)
+            .map(|start| {
+                let mut bounds = Bounds::empty();
+                for p in &points[start..(start + SPLINE_CHUNK + 1).min(points.len())] {
+                    bounds.add(*p);
+                }
+                bounds
+            })
+            .collect();
+        Self { points, chunks }
+    }
+}
+
+/// Sampled spline edges, in boundary order (paths, then edges).
+fn spline_polylines(hatch: &Hatch) -> Vec<SampledSpline> {
+    hatch
+        .paths
+        .iter()
+        .flat_map(|path| path.edges.iter())
+        .filter_map(|edge| match edge {
+            BoundaryEdge::Spline(e) => Some(SampledSpline::new(spline_samples(e))),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `splines` holds [`spline_polylines`] of the same hatch.
+fn line_intersections(
+    hatch: &Hatch,
+    splines: &[SampledSpline],
+    p: Vector2,
+    d: Vector2,
+) -> Vec<f64> {
     let mut out = Vec::new();
+    let mut splines = splines.iter();
     for path in &hatch.paths {
         for edge in &path.edges {
             match edge {
@@ -541,7 +634,11 @@ fn line_intersections(hatch: &Hatch, p: Vector2, d: Vector2) -> Vec<f64> {
                     intersect_ellipse_arc(p, d, e, start, end, &mut out);
                 }
                 BoundaryEdge::Polyline(e) => intersect_polyline(p, d, e, &mut out),
-                BoundaryEdge::Spline(e) => intersect_spline(p, d, e, &mut out),
+                BoundaryEdge::Spline(_) => {
+                    if let Some(spline) = splines.next() {
+                        intersect_sampled_spline(p, d, spline, &mut out);
+                    }
+                }
             }
         }
     }
@@ -655,18 +752,34 @@ fn intersect_polyline(p: Vector2, d: Vector2, e: &PolylineEdge, out: &mut Vec<f6
     }
 }
 
-fn intersect_spline(p: Vector2, d: Vector2, e: &SplineEdge, out: &mut Vec<f64>) {
-    let points = spline_samples(e);
-    for pair in points.windows(2) {
-        intersect_line_segment(
-            p,
-            d,
-            &LineEdge {
-                start: pair[0],
-                end: pair[1],
-            },
-            out,
-        );
+fn intersect_sampled_spline(p: Vector2, d: Vector2, spline: &SampledSpline, out: &mut Vec<f64>) {
+    for (index, bounds) in spline.chunks.iter().enumerate() {
+        // All four corners strictly on one side: the line misses this run.
+        let sides = [
+            bounds.min,
+            Vector2::new(bounds.max.x, bounds.min.y),
+            bounds.max,
+            Vector2::new(bounds.min.x, bounds.max.y),
+        ]
+        .map(|corner| d.cross(&(corner - p)));
+        if sides.iter().all(|s| *s > INTERSECTION_EPS)
+            || sides.iter().all(|s| *s < -INTERSECTION_EPS)
+        {
+            continue;
+        }
+        let start = index * SPLINE_CHUNK;
+        let end = (start + SPLINE_CHUNK + 1).min(spline.points.len());
+        for pair in spline.points[start..end].windows(2) {
+            intersect_line_segment(
+                p,
+                d,
+                &LineEdge {
+                    start: pair[0],
+                    end: pair[1],
+                },
+                out,
+            );
+        }
     }
 }
 

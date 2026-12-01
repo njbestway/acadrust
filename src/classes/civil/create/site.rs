@@ -408,6 +408,15 @@ pub(super) fn write_container(doc: &mut CadDocument, handle: Handle, site: Handl
     // until the application builds the container again; the arrangement is
     // that of the others (WT04F: a feature line added to WT04).
     let arrangement = arrangement_of(members, next.outside)?;
+    write_container_arranged(doc, handle, site, members, parcels, style, next, arrangement)
+}
+
+/// [`write_container`] over a GIVEN arrangement — the drawn-rings form
+/// (E-2): the rings' faces are carried side by side
+/// (`arrangement::drawn_rings`), not re-derived from the members, which
+/// would split every crossing into cells.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn write_container_arranged(doc: &mut CadDocument, handle: Handle, site: Handle, members: &[Member], parcels: &[u64], style: u64, next: NextIds, arrangement: Arrangement) -> Result<Arrangement, DxfError> {
     // The ids of the arrangement's nodes and the keys of the members'
     // elevation points: those the container gave them, the rest the next
     // free ones in node and edge order (1.. when written anew).
@@ -748,11 +757,11 @@ fn members_of(doc: &mut CadDocument, site: Handle) -> Result<(Handle, Vec<Member
             // A closed edge (flag 1) is read with a copy of its first
             // vertex last.
             let closed = flags & 1 != 0;
-            let kind = match dxf(*h)?.as_str() {
-                "AECC_ALIGNMENT" => MemberKind::Alignment,
-                "AECC_FEATURE_LINE" => MemberKind::FeatureLine,
-                "AECC_PARCEL_SEGMENT" => MemberKind::LotLine { closed },
-                "AECC_PROFILE" => MemberKind::Profile,
+            let kind = match dxf(*h).as_deref() {
+                Some("AECC_ALIGNMENT") => MemberKind::Alignment,
+                Some("AECC_FEATURE_LINE") => MemberKind::FeatureLine,
+                Some("AECC_PARCEL_SEGMENT") => MemberKind::LotLine { closed },
+                Some("AECC_PROFILE") => MemberKind::Profile,
                 _ => return None,
             };
             let run = if closed { &run[..run.len() - 1] } else { &run[..] };
@@ -904,11 +913,10 @@ pub(super) fn join_profile(doc: &mut CadDocument, container: Handle, profile: Ha
 /// default styles of the style tree's parcel and feature line style
 /// collections, id 30; a drawing without them gets the default ones) and
 /// joins the node of the sites, which a drawing without one gets (with no
-/// label styles).
+/// label styles). The name may be empty: the application's own drawings
+/// hold unnamed sites (Survey-4D: a site named "" described
+/// "Administrator", its parcels and lot lines on it).
 pub fn add_site(doc: &mut CadDocument, name: &str, description: &str) -> Result<Handle, DxfError> {
-    if name.is_empty() {
-        return Err(invalid("a site needs a name"));
-    }
     let layer = doc.layers.get("0").map(|l| l.handle).ok_or_else(|| invalid("drawing has no layer 0"))?;
     let (node, mut list) = match root_node(doc, KEY_SITES) {
         Some(node) => (node, read_site_node(doc, node).ok_or_else(|| invalid("the node of sites cannot be read"))?),
@@ -986,7 +994,7 @@ pub fn add_alignment_on_site(doc: &mut CadDocument, site: Handle, name: &str, ve
     }
     let style = alignment_style(doc).ok_or_else(|| invalid("drawing has no alignment styles"))?;
     let elevations = vec![0.0; path.len()];
-    let (alignment, _) = join_site(doc, site, path, &elevations, MemberKind::Alignment, true, layer, |doc, common, edge, container| write_alignment(doc, common, name, &elements, style, container.value(), edge, None, &[], &[], &[], &[], None))?;
+    let (alignment, _) = join_site(doc, site, path, &elevations, MemberKind::Alignment, true, layer, None, |doc, common, edge, container| write_alignment(doc, common, name, &elements, style, container.value(), edge, None, &[], &[], &[], &[], None))?;
     Ok(alignment)
 }
 
@@ -1332,7 +1340,9 @@ const PARCEL_AREA_LABELS: [[i32; 3]; 2] = [[2, 0x0F00_C032, DEFAULT_STYLE_ID], [
 /// ```
 // ponytail: the 128 zero bits and the 7-bit run are the same in every
 // sample (WP03 to WP14); name them once a segment varies them.
-fn write_lot_line(doc: &mut CadDocument, common: EntityCommon, edge: i32, container: Handle) -> Result<Handle, DxfError> {
+fn write_lot_line(doc: &mut CadDocument, common: EntityCommon, edge: i32, container: Handle, graphic: Option<Vec<u8>>) -> Result<Handle, DxfError> {
+    let mut common = common;
+    common.graphic_data = graphic;
     let refs = vec![soft_pointer(0), hard_pointer(container.value()), hard_pointer(container.value()), soft_pointer(0), hard_pointer(0)];
     let strings = vec!["AeccImpLotLine".to_string(), String::new(), String::new()];
     put_entity(
@@ -1444,7 +1454,7 @@ fn write_parcel_over(doc: &mut CadDocument, mut common: EntityCommon, site: Hand
 /// split and the parcels of the parts are written (every parcel's label
 /// moves into what is left of its face). Returns the segment and the new
 /// parcels.
-fn add_lot_line_on(doc: &mut CadDocument, site: Handle, points: &[(Vector2, f64)], closed: bool, meet: bool, layer: Option<&str>) -> Result<(Handle, Vec<Handle>), DxfError> {
+fn add_lot_line_on(doc: &mut CadDocument, site: Handle, points: &[(Vector2, f64)], closed: bool, meet: bool, layer: Option<&str>, member_record: Option<u64>, record: impl FnOnce(&mut CadDocument, EntityCommon, i32, Handle) -> Result<Handle, DxfError>) -> Result<(Handle, Vec<Handle>), DxfError> {
     let n = points.len();
     let vertices: Vec<Vector2> = points.iter().map(|p| p.0).collect();
     let path: Vec<PathPoint> = points.iter().enumerate().map(|(i, p)| (p.0, Some(p.1).filter(|b| *b != 0.0 && (closed || i + 1 < n)))).collect();
@@ -1467,7 +1477,34 @@ fn add_lot_line_on(doc: &mut CadDocument, site: Handle, points: &[(Vector2, f64)
         return Err(invalid("a lot line crosses or touches itself"));
     }
     let elevations = vec![0.0; n];
-    join_site(doc, site, path, &elevations, MemberKind::LotLine { closed }, meet, layer, |doc, common, edge, container| write_lot_line(doc, common, edge, container))
+    join_site(doc, site, path, &elevations, MemberKind::LotLine { closed }, meet, layer, member_record, record)
+}
+
+/// The standalone parcel-segment record (a decoded lot line) on `site`'s
+/// container: [`write_lot_line`]'s record form with the edge id, and —
+/// when the oracle record carries a graphic-image section — that section
+/// rebuilt from `geometry`: the class-name text at the label point and
+/// the extents rectangle walked around its corners (#591/#595's decode;
+/// the #665 outline-ring pattern). A record stored without a base curve
+/// (geometry `None`) is written without one, as stored. The site's
+/// container members are not rebuilt; the record is what the application
+/// censuses as `AeccDbLotLine`.
+pub fn add_parcel_segment_record(doc: &mut CadDocument, site: Handle, edge: i32, geometry: Option<&crate::classes::civil::ParcelSegmentGeometry>, layer: Option<&str>) -> Result<Handle, DxfError> {
+    let (container, _members, _parcels, _line_style, _next) = members_of(doc, site)?;
+    let layer = layer.unwrap_or("0");
+    let layer_handle = doc.layers.get(layer).map(|l| l.handle).ok_or_else(|| invalid("layer does not exist"))?;
+    let common = EntityCommon {
+        handle: doc.allocate_handle(),
+        owner_handle: doc.header.model_space_block_handle,
+        layer: layer.into(),
+        layer_handle: Some(layer_handle),
+        ..EntityCommon::default()
+    };
+    let graphic = geometry.map(|g| {
+        let ring: Vec<Vector3> = g.corners.iter().copied().chain(std::iter::once(g.corners[0])).map(|p| Vector3::new(p.x, p.y, 0.0)).collect();
+        graphic_image(PARCEL_GRAPHIC_KIND, "AeccDbLotLine (AeccLand130)", 1, Vector3::new(g.label_point.x, g.label_point.y, 0.0), &[ring])
+    });
+    write_lot_line(doc, common, edge, container, graphic)
 }
 
 /// Joins a new member through `path` to `site`'s container and writes the
@@ -1476,12 +1513,16 @@ fn add_lot_line_on(doc: &mut CadDocument, site: Handle, points: &[(Vector2, f64)
 /// where they meet, the faces they cut are split and the parcels of the
 /// parts are written (every parcel's label moves into what is left of its
 /// face). `record` writes the member's own record (its entity, edge id and
-/// the container). Returns the record and the new parcels.
-fn join_site(doc: &mut CadDocument, site: Handle, path: Vec<PathPoint>, elevations: &[f64], kind: MemberKind, meet: bool, layer: Option<&str>, record: impl FnOnce(&mut CadDocument, EntityCommon, i32, Handle) -> Result<Handle, DxfError>) -> Result<(Handle, Vec<Handle>), DxfError> {
+/// the container). `member_record` gives the member's record handle when
+/// the record already exists (a parcel-segment record the file's set
+/// carries): the member joins under that handle — the container's edge
+/// slots point at it — and `record` is not called. Returns the record and
+/// the new parcels.
+fn join_site(doc: &mut CadDocument, site: Handle, path: Vec<PathPoint>, elevations: &[f64], kind: MemberKind, meet: bool, layer: Option<&str>, member_record: Option<u64>, record: impl FnOnce(&mut CadDocument, EntityCommon, i32, Handle) -> Result<Handle, DxfError>) -> Result<(Handle, Vec<Handle>), DxfError> {
     let layer = layer.unwrap_or("0");
     let layer_handle = doc.layers.get(layer).map(|l| l.handle).ok_or_else(|| invalid("layer does not exist"))?;
     let line = EntityCommon {
-        handle: doc.allocate_handle(),
+        handle: member_record.map_or_else(|| doc.allocate_handle(), Handle::new),
         owner_handle: doc.header.model_space_block_handle,
         layer: layer.into(),
         layer_handle: Some(layer_handle),
@@ -1786,7 +1827,65 @@ fn join_groups(
 /// without one); the application names it from the style and its number.
 pub fn add_parcel(doc: &mut CadDocument, site: Handle, vertices: &[Vector2], layer: Option<&str>) -> Result<Handle, DxfError> {
     let points: Vec<(Vector2, f64)> = vertices.iter().map(|p| (*p, 0.0)).collect();
-    let (_, parcels) = add_lot_line_on(doc, site, &points, true, false, layer)?;
+    let (_, parcels) = add_lot_line_on(doc, site, &points, true, false, layer, None, |doc, common, edge, container| write_lot_line(doc, common, edge, container, None))?;
+    parcels.into_iter().next().ok_or_else(|| invalid("the lot line closes no face"))
+}
+
+/// [`add_parcel`] for a composed build, where the file's lot-line records
+/// come from its own parcel-segment set ([`add_parcel_segment_record`]):
+/// the closed lot line still joins the site's container and its inside
+/// still becomes the parcel's face, but this adds no `AECC_PARCEL_SEGMENT`
+/// record of its own. The oracles carry exactly one record per lot line
+/// and a parcel never adds a second record for a boundary the set already
+/// carries (Align-2: the parcel boundary IS the file's single segment,
+/// 1 parcel, 1 record; Assembly-1a: 102 records for 56 parcels whose
+/// faces those 102 bound — only 3 rings are single lot lines; Parcel-2C:
+/// 30 records for 11 parcels; Labels-Parcels: 55 for 54).
+///
+/// `record` is the parcel-segment record the parcel's edge slot in the
+/// container adopts — a structural link the caller owns (the handle
+/// [`add_parcel_segment_record`] returned, or one from its manifest), not
+/// a geometric guess: bounding rectangles match records they do not
+/// identify. It must be a parcel segment of `site`'s own container and
+/// carry the edge id the container gives the parcel's slot
+/// ([`add_parcel_segment_record`]'s `edge` = the parcel's member position,
+/// 1-based) — the record keeps the edge id it was written with, and a slot
+/// pointing at a record that disagrees with its position is refused. The
+/// parcel itself is always written. Returns the parcel.
+pub fn add_parcel_without_segment(doc: &mut CadDocument, site: Handle, record: Handle, vertices: &[Vector2], layer: Option<&str>) -> Result<Handle, DxfError> {
+    let points: Vec<(Vector2, f64)> = vertices.iter().map(|p| (*p, 0.0)).collect();
+    // The site's own container: the adopted record must be one of this
+    // site's lot lines.
+    let (container, _, _, _, _) = members_of(doc, site)?;
+    let adopts = match doc.get_entity(record) {
+        Some(EntityType::Extended(x)) => match &x.data {
+            ExtendedEntityData::Arch(a) => a.dxf_name == "AECC_PARCEL_SEGMENT" && a.typed_handles().iter().any(|r| r.0 == container.value()),
+            _ => false,
+        },
+        _ => false,
+    };
+    if !adopts {
+        return Err(invalid("the record is not a parcel segment of this site"));
+    }
+    // The edge ids must agree before anything is written: the adopted
+    // record keeps the edge id it was written with, the container gives
+    // the parcel's slot its position (the member count + 1, as `record`
+    // gets it in [`join_site`]). A record whose edge id disagrees with
+    // the slot it is adopted into would read back as another member's
+    // boundary — refuse instead of writing the slot.
+    let (_, members, _, _, _) = members_of(doc, site)?;
+    let own = match doc.get_entity(record) {
+        Some(EntityType::Extended(x)) => match &x.data {
+            ExtendedEntityData::Arch(a) => a.parcel_segment_edge(),
+            _ => None,
+        },
+        _ => None,
+    }
+    .ok_or_else(|| invalid("the adopted record's edge id cannot be read"))?;
+    if own != members.len() as i32 + 1 {
+        return Err(invalid("the adopted record's edge id does not match its slot in the container"));
+    }
+    let (_, parcels) = add_lot_line_on(doc, site, &points, true, false, layer, Some(record.value()), |_, _, _, _| Ok(record))?;
     parcels.into_iter().next().ok_or_else(|| invalid("the lot line closes no face"))
 }
 
@@ -1813,8 +1912,166 @@ pub fn add_parcel(doc: &mut CadDocument, site: Handle, vertices: &[Vector2], lay
 /// instead of refusing every ring that touches a placed member.
 pub fn add_parcel_meeting(doc: &mut CadDocument, site: Handle, vertices: &[Vector2], layer: Option<&str>) -> Result<Vec<Handle>, DxfError> {
     let points: Vec<(Vector2, f64)> = vertices.iter().map(|p| (*p, 0.0)).collect();
-    let (_, parcels) = add_lot_line_on(doc, site, &points, true, true, layer)?;
+    let (_, parcels) = add_lot_line_on(doc, site, &points, true, true, layer, None, |doc, common, edge, container| write_lot_line(doc, common, edge, container, None))?;
     Ok(parcels)
+}
+
+/// A drawn ring for [`add_parcel_drawn_rings`]: the ring's corners as
+/// drawn and the parcel's label point — the two carries of a decoded
+/// parcel record (the record's graphic sketches the ring, its label field
+/// the point).
+#[derive(Clone, Debug)]
+pub struct DrawnRing {
+    /// The ring's corners, as drawn (straight pieces; the ring closes
+    /// back to the first corner).
+    pub corners: Vec<Vector2>,
+    /// The parcel's label location (a point inside the ring).
+    pub label: Vector2,
+}
+
+/// Places the DRAWN RINGS of a composed build on `site` and returns their
+/// parcels: each ring its own parcel over its own face, the rings
+/// overlapping as drawn and NEITHER split into the arrangement's cells
+/// NOR refused for touching — the topology form the application itself
+/// stores for assembly-phase files (E-2; Assembly-1a: 56 drawn rings,
+/// 233 of the 1540 pairs overlapping IN THEIR OWN GEOMETRY — proper edge
+/// crossings and vertex containment, not merely their bounding boxes —
+/// stored as 56 parcels over 102 lot lines, no cell-splitting; packet G's
+/// named closing shape "per-parcel face carry + record reuse").
+///
+/// - **Record adoption**: `records[r]` is the parcel-segment record ring
+///   `r`'s edge slot in the container adopts — a structural link the
+///   caller owns (the handle [`add_parcel_segment_record`] returned, or
+///   one from its manifest), not a geometric guess: bounding rectangles
+///   match records they do not identify. Every ring needs one (a slot
+///   may not point at a handle with no record behind it); the record
+///   must be a parcel segment of `site`'s own container and carry the
+///   edge id the container gives ring `r`'s slot (its member position,
+///   1-based) — checked before anything is written. Write the
+///   parcel-segment set first (E-1's composition order); no
+///   `AECC_PARCEL_SEGMENT` record is written here.
+/// - **Per-parcel face carry**: the container's faces are the rings'
+///   OWN — each ring arranged alone and carried side by side (see
+///   `arrangement::drawn_rings`), not the one arrangement of all members,
+///   which would split every crossing into cells. The site's container
+///   must therefore have no members yet: the drawn set IS the site's
+///   topology form, placed in one call.
+/// - **The parcel records**: [`write_parcel`]'s form — number in ring
+///   order, one face, the label point as given (a drawn ring's record
+///   carries its label; the writer does not re-derive one), the graphic
+///   sketching the ring closed. The parcels' handles are allocated
+///   BEFORE the container is written — the container's per-face parcel
+///   references are soft pointers to them, and a reference to a handle
+///   allocated only afterwards would point at nothing. The parcels take
+///   the drawing's default parcel style and area label style —
+///   [`add_parcel`]'s create-form constants.
+pub fn add_parcel_drawn_rings(doc: &mut CadDocument, site: Handle, rings: &[DrawnRing], records: &[Handle], layer: Option<&str>) -> Result<Vec<Handle>, DxfError> {
+    if rings.is_empty() {
+        return Ok(Vec::new());
+    }
+    if records.len() != rings.len() {
+        return Err(invalid("every drawn ring needs the record its edge slot adopts"));
+    }
+    let mut paths: Vec<Vec<PathPoint>> = Vec::with_capacity(rings.len());
+    for ring in rings {
+        let v = &ring.corners;
+        let n = v.len();
+        let area2: f64 = (0..n).map(|i| v[i].cross(&v[(i + 1) % n])).sum();
+        if v.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) || n < 3 || area2.abs() < 1e-9 {
+            return Err(invalid("a drawn ring needs three or more finite vertices enclosing an area"));
+        }
+        let edges: Vec<[Vector2; 2]> = (0..n).map(|i| [v[i], v[(i + 1) % n]]).collect();
+        let crossing = edges.iter().enumerate().any(|(i, a)| edges.iter().enumerate().skip(i + 2).any(|(j, b)| !(i == 0 && j + 1 == n) && paths_meet(&[(a[0], None), (a[1], None)], &[(b[0], None), (b[1], None)])));
+        if crossing || edges.iter().any(|e| e[0] == e[1]) {
+            return Err(invalid("a drawn ring crosses or touches itself"));
+        }
+        paths.push(v.iter().map(|p| (*p, None)).collect());
+    }
+    // The site's own container, empty of members: the drawn set is placed
+    // in one call, the form a re-read cannot re-derive (the arrangement
+    // builder would split the overlaps).
+    let (container, members, _parcels, line_style, next) = members_of(doc, site)?;
+    if !members.is_empty() {
+        return Err(invalid("the drawn rings are placed on the site's empty container — the drawn set is the site's topology form"));
+    }
+    // The adopted records: structural links the caller names, each a
+    // parcel segment of this site's container carrying its slot's edge id
+    // (the ring's member position, as `write_container_arranged` numbers
+    // them) — every check before anything is written, so a refusal leaves
+    // the document untouched.
+    for (k, record) in records.iter().enumerate() {
+        let adopts = match doc.get_entity(*record) {
+            Some(EntityType::Extended(x)) => match &x.data {
+                ExtendedEntityData::Arch(a) => a.dxf_name == "AECC_PARCEL_SEGMENT" && a.typed_handles().iter().any(|r| r.0 == container.value()),
+                _ => false,
+            },
+            _ => false,
+        };
+        if !adopts {
+            return Err(invalid("a record is not a parcel segment of this site"));
+        }
+        let own = match doc.get_entity(*record) {
+            Some(EntityType::Extended(x)) => match &x.data {
+                ExtendedEntityData::Arch(a) => a.parcel_segment_edge(),
+                _ => None,
+            },
+            _ => None,
+        }
+        .ok_or_else(|| invalid("an adopted record's edge id cannot be read"))?;
+        if own != k as i32 + 1 {
+            return Err(invalid("an adopted record's edge id does not match its slot in the container"));
+        }
+    }
+    let layer = layer.unwrap_or("0");
+    let layer_handle = doc.layers.get(layer).map(|l| l.handle).ok_or_else(|| invalid("layer does not exist"))?;
+    let mut members: Vec<Member> = Vec::with_capacity(rings.len());
+    for (k, path) in paths.iter().enumerate() {
+        members.push(Member {
+            handle: records[k].value(),
+            path: path.clone(),
+            elevations: vec![0.0; path.len()],
+            elevation_points: vec![false; path.len()],
+            kind: MemberKind::LotLine { closed: true },
+            ids: Vec::new(),
+            read: None,
+        });
+    }
+    let inputs: Vec<Input<'_>> = member_inputs(&members);
+    let arrangement = super::arrangement::drawn_rings(&inputs).map_err(invalid)?;
+    // The parcels' handles FIRST: the container's per-face parcel
+    // references are soft pointers to the parcel records, which are only
+    // written after the container — a pointer to a handle allocated later
+    // would point at nothing.
+    let parcel_commons: Vec<EntityCommon> = (0..rings.len())
+        .map(|_| EntityCommon {
+            handle: doc.allocate_handle(),
+            owner_handle: doc.header.model_space_block_handle,
+            layer: layer.into(),
+            layer_handle: Some(layer_handle),
+            ..EntityCommon::default()
+        })
+        .collect();
+    let parcels: Vec<u64> = parcel_commons.iter().map(|c| c.handle.value()).collect();
+    // New parcels take the drawing's default parcel style (WC64: the site
+    // "Property", its parcels "Basic"), else the site's.
+    let style = match default_style_of(doc, KEY_PARCEL_STYLES) {
+        Some(s) => s,
+        None => match doc.get_entity(site) {
+            Some(EntityType::Extended(x)) => match &x.data {
+                ExtendedEntityData::Arch(a) => a.typed_handles().get(6).map_or(0, |r| r.0),
+                _ => 0,
+            },
+            _ => 0,
+        },
+    };
+    let label_style = PARCEL_AREA_LABELS.iter().find_map(|p| super::labels::default_label_style(doc, *p)).unwrap_or(0);
+    let arrangement = write_container_arranged(doc, container, site, &members, &parcels, line_style, next, arrangement)?;
+    let mut out = Vec::with_capacity(rings.len());
+    for (k, ring) in rings.iter().enumerate() {
+        let ring3: Vec<Vector3> = ring.corners.iter().copied().chain(std::iter::once(ring.corners[0])).map(|p| Vector3::new(p.x, p.y, 0.0)).collect();
+        out.push(write_parcel(doc, parcel_commons[k].clone(), site, k as i32 + 1, arrangement.face_id(k as i32 + 2), &[ring3], ring.label, style, label_style)?);
+    }
+    Ok(out)
 }
 
 /// Adds a lot line (a parcel segment) through `vertices` on `site`, each
@@ -1830,7 +2087,7 @@ pub fn add_parcel_meeting(doc: &mut CadDocument, site: Handle, vertices: &[Vecto
 /// application gives it. Parcels take the site's parcel style and the
 /// drawing's default parcel area label style.
 pub fn add_lot_line(doc: &mut CadDocument, site: Handle, vertices: &[(Vector2, f64)], closed: bool, layer: Option<&str>) -> Result<(Handle, Vec<Handle>), DxfError> {
-    add_lot_line_on(doc, site, vertices, closed, true, layer)
+    add_lot_line_on(doc, site, vertices, closed, true, layer, None, |doc, common, edge, container| write_lot_line(doc, common, edge, container, None))
 }
 
 #[cfg(test)]
@@ -1942,6 +2199,21 @@ mod tests {
         assert_eq!(t.edges[1].iter().map(|v| v.node).collect::<Vec<_>>(), vec![5, 6]);
         assert_eq!((t.edge_flags[0], t.outside_face_flags), (0x10, 14));
         assert_eq!(c.site_members()[0], a.value());
+    }
+
+    #[test]
+    fn an_unnamed_site_stands_and_keeps_its_description() {
+        // Survey-4D: the application holds a site named "" described
+        // "Administrator" (the parcels' and lot lines' site).
+        let mut doc = CadDocument::new();
+        doc.version = DxfVersion::AC1032;
+        let s = add_site(&mut doc, "", "Administrator").unwrap();
+        assert!(add_site(&mut doc, "", "another").is_err());
+        let path = std::env::temp_dir().join(format!("civil-site-unnamed-{}.dwg", std::process::id()));
+        DwgWriter::write_to_file(&path, &doc).unwrap();
+        let back = DwgReader::from_file(&path).unwrap().read().unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(arch(&back, s).face_name().unwrap(), (String::new(), "Administrator".to_string()));
     }
 
     #[test]
@@ -2077,6 +2349,212 @@ mod tests {
         assert_eq!(faces, vec![1, 4, 5]);
         assert_eq!(arch(&doc, made[0]).parcel_faces(), Some((1, vec![4, 5])));
         add_lot_line(&mut doc, s, &[(w(50.0, -20.0), 0.0), (w(50.0, 70.0), 0.0)], false, None).unwrap();
+    }
+
+    fn count_arch(doc: &CadDocument, dxf: &str) -> usize {
+        doc.entities().filter(|e| matches!(e, EntityType::Extended(x) if matches!(&x.data, ExtendedEntityData::Arch(a) if a.dxf_name == dxf))).count()
+    }
+
+    #[test]
+    fn a_parcel_records_its_boundary_and_a_silent_one_does_not() {
+        let v = Vector2::new;
+        let ring = [v(0.0, 0.0), v(100.0, 0.0), v(100.0, 50.0), v(0.0, 50.0)];
+        // add_parcel: the created-from-object form — the boundary carries
+        // exactly one parcel-segment record (Align-2's oracle: 1 parcel,
+        // 1 segment whose corners are the ring).
+        let mut doc = drawing();
+        let s = add_site(&mut doc, "Site", "").unwrap();
+        // add_site itself writes the site's own parcel record; count from it.
+        let base = count_arch(&doc, "AECC_PARCEL");
+        add_parcel(&mut doc, s, &ring, None).unwrap();
+        assert_eq!(count_arch(&doc, "AECC_PARCEL_SEGMENT"), 1);
+        assert_eq!(count_arch(&doc, "AECC_PARCEL"), base + 1);
+        // add_parcel_without_segment: the composed build's form — the
+        // closed lot line still joins the container and makes the face,
+        // and its slot adopts a record the caller names. With nothing to
+        // adopt it refuses: the member handle may not sit in the
+        // container's edge slot with no record behind it (no dangling
+        // reference), and a handle that is not a parcel segment of this
+        // site is no structural link to adopt.
+        let mut doc = drawing();
+        let s = add_site(&mut doc, "Site", "").unwrap();
+        let not_a_segment = add_parcel(&mut doc, s, &ring, None).unwrap();
+        assert!(add_parcel_without_segment(&mut doc, s, not_a_segment, &ring, None).is_err());
+        let never_allocated = Handle::new(0xFFFF);
+        assert!(add_parcel_without_segment(&mut doc, s, never_allocated, &ring, None).is_err());
+        // A parcel segment of another site is not this site's lot line.
+        let s2 = add_site(&mut doc, "Site 2", "").unwrap();
+        let other_site = add_parcel_segment_record(&mut doc, s2, 1, None, None).unwrap();
+        assert!(add_parcel_without_segment(&mut doc, s, other_site, &ring, None).is_err());
+        // The site's own record (add_parcel's boundary) and Site 2's: the
+        // refused joins wrote nothing.
+        assert_eq!(count_arch(&doc, "AECC_PARCEL_SEGMENT"), 2);
+    }
+
+    #[test]
+    fn the_segment_record_and_the_silent_parcel_compose_to_the_oracle_census() {
+        // The composed build (E-1) over Align-2's oracle shape: the
+        // parcel-segment set is written first and carries the boundary
+        // record (corners == the parcel ring, exactly as decoded); the
+        // parcel adds none and its edge slot adopts the record.
+        let v = Vector2::new;
+        let ring = [v(3820.2309548999183, 2914.98799626017), v(5850.325349580031, 2914.98799626017), v(5850.325349580031, 4999.86946262978), v(3820.2309548999183, 4999.86946262978)];
+        let geometry = crate::classes::civil::ParcelSegmentGeometry {
+            label_point: v(3820.330954899918, 2915.08799626017),
+            corners: ring,
+        };
+        let mut doc = drawing();
+        let s = add_site(&mut doc, "Site", "").unwrap();
+        let base = count_arch(&doc, "AECC_PARCEL");
+        let record = add_parcel_segment_record(&mut doc, s, 1, Some(&geometry), None).unwrap();
+        let parcel = add_parcel_without_segment(&mut doc, s, record, &ring, None).unwrap();
+        assert_eq!(count_arch(&doc, "AECC_PARCEL_SEGMENT"), 1);
+        assert_eq!(count_arch(&doc, "AECC_PARCEL"), base + 1);
+        // The container's one edge slot points at the adopted record, and
+        // the site reads back (the member kind comes from the record).
+        let (_, members, parcels, _, _) = members_of(&mut doc, s).unwrap();
+        assert_eq!(members.len(), 1);
+        assert_eq!(parcels, vec![parcel.value()]);
+        // It survives the file: one record, whose geometry reads back
+        // bit-exact, and the adopted slot with it.
+        let path = std::env::temp_dir().join(format!("civil-parcel-segment-e1-{}.dwg", std::process::id()));
+        DwgWriter::write_to_file(&path, &doc).unwrap();
+        let mut back = DwgReader::from_file(&path).unwrap().read().unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(count_arch(&back, "AECC_PARCEL_SEGMENT"), count_arch(&doc, "AECC_PARCEL_SEGMENT"));
+        assert_eq!(count_arch(&back, "AECC_PARCEL"), count_arch(&doc, "AECC_PARCEL"));
+        let (back_record_handle, back_record) = back.entities().find_map(|e| match e {
+            EntityType::Extended(x) => match &x.data {
+                ExtendedEntityData::Arch(a) if a.dxf_name == "AECC_PARCEL_SEGMENT" => Some((x.common.handle, a.clone())),
+                _ => None,
+            },
+            _ => None,
+        }).unwrap();
+        assert_eq!(back_record.parcel_segment_geometry(), Some(geometry));
+        assert_eq!(back_record_handle, record);
+        let (_, members, parcels, _, _) = members_of(&mut back, s).unwrap();
+        assert_eq!((members.len(), parcels), (1, vec![parcel.value()]));
+    }
+
+    #[test]
+    fn a_record_written_for_another_slot_is_refused() {
+        // The adopted record keeps the edge id it was written with; the
+        // container gives the parcel's slot its member position. A record
+        // whose edge id disagrees with the slot it would be adopted into
+        // is refused before anything is written (the composed test is the
+        // agreeing case: edge 1, first member).
+        let v = Vector2::new;
+        let ring = [v(0.0, 0.0), v(100.0, 0.0), v(100.0, 50.0), v(0.0, 50.0)];
+        let mut doc = drawing();
+        let s = add_site(&mut doc, "Site", "").unwrap();
+        let record = add_parcel_segment_record(&mut doc, s, 2, None, None).unwrap();
+        assert!(add_parcel_without_segment(&mut doc, s, record, &ring, None).is_err());
+        // Nothing was written for the refused join: the parcel count is
+        // the site's own only, and the container still reads back.
+        let base = count_arch(&doc, "AECC_PARCEL");
+        assert_eq!(count_arch(&doc, "AECC_PARCEL_SEGMENT"), 1);
+        let (_, members, _, _, _) = members_of(&mut doc, s).unwrap();
+        assert!(members.is_empty());
+        // A record written for the slot it takes (edge 1, first member)
+        // composes.
+        let record = add_parcel_segment_record(&mut doc, s, 1, None, None).unwrap();
+        let parcel = add_parcel_without_segment(&mut doc, s, record, &ring, None).unwrap();
+        assert_eq!(count_arch(&doc, "AECC_PARCEL"), base + 1);
+        let (_, members, parcels, _, _) = members_of(&mut doc, s).unwrap();
+        assert_eq!(members.len(), 1);
+        assert_eq!(parcels, vec![parcel.value()]);
+    }
+
+    #[test]
+    fn drawn_rings_carry_their_faces_without_splitting() {
+        // The E-2 form: two drawn rings overlapping as drawn — the second
+        // crosses the first — one parcel each, each boundary the record
+        // the caller names (E-1's adoption, by handle: no recordless
+        // slot). No cell-splitting: the container carries outside + one
+        // face per ring.
+        let v = Vector2::new;
+        let ring1 = [v(0.0, 0.0), v(100.0, 0.0), v(100.0, 50.0), v(0.0, 50.0)];
+        let ring2 = [v(50.0, 10.0), v(150.0, 10.0), v(150.0, 60.0), v(50.0, 60.0)];
+        let mut doc = drawing();
+        let s = add_site(&mut doc, "Site 1", "").unwrap();
+        let base = count_arch(&doc, "AECC_PARCEL");
+        let geometry1 = crate::classes::civil::ParcelSegmentGeometry { label_point: v(5.0, 5.0), corners: ring1 };
+        let geometry2 = crate::classes::civil::ParcelSegmentGeometry { label_point: v(55.0, 15.0), corners: ring2 };
+        let record1 = add_parcel_segment_record(&mut doc, s, 1, Some(&geometry1), None).unwrap();
+        let record2 = add_parcel_segment_record(&mut doc, s, 2, Some(&geometry2), None).unwrap();
+        let made = add_parcel_drawn_rings(&mut doc, s, &[
+            DrawnRing { corners: ring1.to_vec(), label: v(50.0, 25.0) },
+            DrawnRing { corners: ring2.to_vec(), label: v(100.0, 35.0) },
+        ], &[record1, record2], None).unwrap();
+        assert_eq!(made.len(), 2);
+        assert_eq!(count_arch(&doc, "AECC_PARCEL"), base + 2);
+        // Record reuse: no second segment record; the container's first
+        // edge slots point at the adopted records.
+        assert_eq!(count_arch(&doc, "AECC_PARCEL_SEGMENT"), 2);
+        let container = Handle::new(arch(&doc, s).typed_handles().get(5).map(|r| r.0).unwrap());
+        let o = object(&doc, container).unwrap();
+        let refs = o.typed_handles();
+        assert_eq!(refs.first().map(|r| r.0), Some(record1.value()));
+        assert!(refs.iter().any(|r| r.0 == record2.value()));
+        let t = o.topology().unwrap();
+        assert_eq!(t.edges.len(), 2);
+        assert_eq!(t.face_ids, vec![1, 2, 3]);
+        // The face→parcel references point at the PARCEL records — the
+        // handles the parcels were written under, allocated before the
+        // container (no pointer at a handle allocated later).
+        let parcel_handles: Vec<_> = made.iter().map(|p| p.value()).collect();
+        for h in &parcel_handles {
+            assert!(refs.iter().any(|r| r.0 == *h), "container lists the parcel handle {h:#x}");
+        }
+        // The parcels' records carry the drawn rings and their labels.
+        let parcels: Vec<_> = doc.entities().filter_map(|e| match e {
+            EntityType::Extended(x) => match &x.data {
+                ExtendedEntityData::Arch(a) if a.dxf_name == "AECC_PARCEL" && a.parcel_site().is_some() => Some(a.clone()),
+                _ => None,
+            },
+            _ => None,
+        }).collect();
+        assert_eq!(parcels.len(), 2);
+        let mut labels: Vec<_> = parcels.iter().map(|a| a.parcel_label().unwrap()).collect();
+        labels.sort_by(|a, b| a.x.total_cmp(&b.x));
+        assert_eq!(labels, vec![v(50.0, 25.0), v(100.0, 35.0)]);
+        // It survives the file: the records and the topology with them.
+        let path = std::env::temp_dir().join(format!("civil-parcel-drawn-{}.dwg", std::process::id()));
+        DwgWriter::write_to_file(&path, &doc).unwrap();
+        let back = DwgReader::from_file(&path).unwrap().read().unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(count_arch(&back, "AECC_PARCEL"), count_arch(&doc, "AECC_PARCEL"));
+        assert_eq!(count_arch(&back, "AECC_PARCEL_SEGMENT"), 2);
+        let ob = object(&back, container).unwrap();
+        assert_eq!(ob.topology().unwrap().edges.len(), 2);
+    }
+
+    #[test]
+    fn drawn_rings_refuse_the_shapes_the_form_does_not_carry() {
+        let v = Vector2::new;
+        let mut doc = drawing();
+        let s = add_site(&mut doc, "Site 1", "").unwrap();
+        let ring = [v(0.0, 0.0), v(100.0, 0.0), v(100.0, 50.0), v(0.0, 50.0)];
+        let record = add_parcel_segment_record(&mut doc, s, 1, None, None).unwrap();
+        let one = &[DrawnRing { corners: ring.to_vec(), label: v(50.0, 25.0) }];
+        // Not a ring.
+        assert!(add_parcel_drawn_rings(&mut doc, s, &[DrawnRing { corners: vec![v(0.0, 0.0), v(100.0, 0.0)], label: v(50.0, 0.0) }], &[record], None).is_err());
+        // A ring that crosses itself.
+        assert!(add_parcel_drawn_rings(&mut doc, s, &[DrawnRing { corners: vec![v(0.0, 0.0), v(100.0, 100.0), v(100.0, 0.0), v(0.0, 100.0)], label: v(50.0, 50.0) }], &[record], None).is_err());
+        // A ring without its record: the slot may not point at a handle
+        // with no record behind it (no dangling reference).
+        assert!(add_parcel_drawn_rings(&mut doc, s, one, &[], None).is_err());
+        // A handle that is not a parcel segment of this site.
+        let s2 = add_site(&mut doc, "Site 2", "").unwrap();
+        let other = add_parcel_segment_record(&mut doc, s2, 1, None, None).unwrap();
+        assert!(add_parcel_drawn_rings(&mut doc, s, one, &[other], None).is_err());
+        // A record written for another slot (edge 2 for the first ring).
+        let wrong = add_parcel_segment_record(&mut doc, s, 2, None, None).unwrap();
+        assert!(add_parcel_drawn_rings(&mut doc, s, one, &[wrong], None).is_err());
+        // The site already carries a member: the drawn set is the site's
+        // own topology form, placed on an empty container.
+        add_lot_line(&mut doc, s, &[(v(-20.0, -20.0), 0.0), (v(-10.0, -10.0), 0.0)], false, None).unwrap();
+        assert!(add_parcel_drawn_rings(&mut doc, s, one, &[record], None).is_err());
     }
 
     #[test]

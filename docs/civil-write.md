@@ -969,6 +969,38 @@ The spirals the application stores lie within 1e-6 of these (1e-4 for the
 Japanese cubic). The NSW cubic (264) is not written: its length rule is not
 known.
 
+#### Curb return quadrant profiles (the width-shift form)
+
+`add_curb_return_with_profile(..., profile: &CurbReturnProfile, layer)` —
+`add_curb_return_with` with the curb return's quadrant profile, the form
+the application's intersection command writes when its curb return
+profiles setting is on (WC61). The profile (`CurbReturnProfile`: name,
+PVIs, one vertical curve or none per inner PVI, and the two lane offset
+profiles it joins) is written as a curb return profile record listing the
+two lane offset profiles and the curb return (soft), and the curb
+return's record lists it, tied to the curb return's start by its
+identifier (the start anchor, kind 32763). The typed inputs carry the
+width-shift form entire: the offset widths are the curb return's offsets
+(3.500 default, 10.000 widened — the offsets the alignment names keep as
+`-Left-3.500` / `-Left-10.000`), the curb-return radius is the arc
+group's, the plan is the invariant [line, free arc, line] with the arc
+the quarter circle (L = R·pi/2 between perpendicular roads), and the
+profile side is the harvest's N-variant map (W1 default: [tangent,
+tangent, parabola] over the exit region, parabola curve length 10;
+W2 widened: re-solved to [tangent, tangent, parabola, tangent], parabola
+5.170712 then tangent 4.829288; the unwidened quadrant's profile stays
+[tangent, tangent, tangent] — the shift is local to the widened
+quadrant's parameters). The profile must span the curb return (it starts
+at station 0 and ends at the curb return's length) and its curves must
+fit on its tangents; the refusals name the rule. Roundtrip-tested against
+the harvest's decoded W1/W2 records (`rt_align_curb_return_quadrant_
+profiles_round_trip`; the stored records of the drawings themselves
+decode under `ACADRUST_CURB_WIDTHSHIFT_DIR`, test
+`curb_widthshift_records_decode`). The application's own choice of the
+exit parabola's length (when it re-solves the profile over a longer plan
+chain) is not reproduced: the parabola is a typed input, as the harvest's
+records give no rule for it.
+
 Written for CR00's roads the records equal the samples' apart from the
 stamp and the last bits of values (the application's spiral points lie
 up to 1e-11 from the series; its lines start up to 4e-10 apart). E-CG01,
@@ -1188,9 +1220,12 @@ station order are nominal, entry transition, widening, exit transition,
 nominal, ...; each nominal or widening stretch is a region (`BL 2` nominal,
 `BL 1` widening) with one element per parent element it covers, each
 transition one element `BL 267, BS 0, B 0, B 0, BD -1, BD -1, BS 1, BD -1,
-BL 3, ids, BL 1, BL 4096, BL 2, 2 x 2RD` from the point where it starts
-(previous offset) to where it ends (new offset; a transition of length 0
-is a jump at one station). The block lists the transitions `{BL 1
+BL 3, ids, BL 1, BL 4096, BL 2, 2 x 2RD` over the points where it starts
+(previous offset), crosses a parent arc (its midpoint, the offset
+interpolated), crosses an element boundary, and ends (new offset; a
+transition of length 0 is a jump at one station) — the application's form
+over arcs (Align-6D). Chained widenings share the transition between them:
+one ramp joins the two regions' offsets. The block lists the transitions `{BL 1
 (linear), BD length, BL element, BD 0, BD 0, BL 2, BD 0}` (entry then
 exit per widening), the element map gives each parent element its
 elements in station order (transitions excluded), and the parent gets an
@@ -1198,8 +1233,9 @@ anchor at every distinct region or transition end. The ids follow the
 application's: the parent elements' first nominal pieces from 2n + 1, then
 per widening its pieces, the nominal pieces after it, its transitions
 (an exit that reaches the next element leaves the application one id
-short of the samples' numbering; AO32). A transition longer than 0 must
-lie on one parent line (an arc's transition was not sampled). E-O5 to
+short of the samples' numbering; AO32). A transition longer than 0 is
+written the application's way over the arcs it crosses (its sampled
+points above). E-O5 to
 E-O8 (one or three widenings, with and without transitions, one on the
 arc) open and audit clean, list their regions and transitions, and are
 solved again after a nominal offset change.
@@ -1974,6 +2010,24 @@ split and the parcels of the parts are written. It returns every parcel
 the ring makes (one for a ring that only touches its neighbours, the cut
 parts plus its own when it crosses them). This is the form for survey
 parcel outlines that share their boundaries with already-placed parcels.
+
+`add_parcel_drawn_rings(doc, site, rings, records, layer)` places the DRAWN
+RINGS of a composed build — `rings`, each a `DrawnRing` (the ring's corners
+as drawn and the parcel's label point) — as the application stores them for
+assembly-phase files (E-2): each ring its own parcel over its own face, the
+rings overlapping as drawn and NEITHER split into the arrangement's cells
+NOR refused for touching. One call places the whole drawn set on the site's
+empty container (the drawn set is the site's topology form; a re-read would
+cell-split the overlaps). Record reuse rides E-1: `records[r]` is the
+parcel-segment record ring `r`'s edge slot adopts — the handle
+`add_parcel_segment_record` returned (or one from its manifest), the set
+written first (E-1's composition order), each record a structural link
+checked against the site's own container before anything is written — and
+the writer never adds a segment record of its own. The parcels' handles are
+allocated before the container is written: the container's per-face parcel
+references are soft pointers to them. The parcel records are `write_parcel`'s
+form — number in ring order, one face, the label point as given, the graphic
+sketching the ring closed.
 
 ```text
 lot line (AECC_PARCEL_SEGMENT):
@@ -4149,6 +4203,27 @@ to it), so the writer refuses non-null references.
 |---|---|
 | the minimal grading (skeleton of Grading-3A.dwg's 13da record, the record's own anchor; E-GW1) in a new drawing | opens without a message; AUDIT 0 null-or-erased references; the API lists a managed `Grading` with the written handle; the application save keeps the skeleton bit for bit and normalizes the counters and run; the saved record re-parses under the grammar |
 | the same with the second anchor (13ea's) and the 744-bit source's skeleton (Grading-4.dwg's c89) | the class streams are the source records' bit for bit (codec gate); not app-checked |
+| the pool-head form (`add_grading_pool_head`: the head emitted from the documented pool constant, below; the class stream bit-identical to the first row's emission — codec gate) | the head's adopt verdict is recorded twice: the first row's 3/3 leg (2026-11-26) and the 2026-11-30 pool leg's control; three donor-head variants of the same emission (heads from Grading-7, Survey-5A — unrelated lineages) adopted 4/4 managed alongside it: open without a message, AUDIT 0, save first-try, fresh reload managed, and every head kept bit-identical through the adopt-save |
+
+The head need not be copied from a source record. The corpus census
+(94 `AECC_GRADING` records, 2026-11-30) shows the record's four
+(4-bit tag : 28-bit value) slots at class bits [132, 269) form a small
+repeating pool — 26/26/28/31 distinct values per slot, 36 distinct
+whole heads — with the `'0001' + 4×(4:28) + '01010'` framing
+validating on 79 of the 94 (the 15 exceptions carry other trailing
+bits and are not emitted). The accept test of 2026-11-30 adopted
+emissions whose heads came from three unrelated lineages as managed
+gradings (the table row above) while keeping every head bit-identical
+through the adopt-save: the application rewrites only the app-owned
+tail — the `BS 16` word, the section counter, the run — and never the
+head. `add_grading_pool_head` writes that verified shape with no
+per-record data: the head is the `GRADING_POOL_HEAD` constant
+(`(0,0)(0,0)(4,0x6000000)(1,0x2469E3C)` — the 13da head of the
+3/3-adopted emission), the section count, counter, run and texts keep
+their recorded emitted values, and the anchor and layer are the only
+inputs. Both references stay null (the gate above applies unchanged).
+The record's solution state remains app-owned — this writer does not
+synthesize it; the application rebuilds it on adopt.
 
 ## 3q. Mass haul lines
 
@@ -4205,6 +4280,60 @@ Mass Haul-2.dwg with the written line added by the codec, 2026-11-27):
   bytes from the codec-written file.
 - the saved records re-parse under the reader's grammar; the written
   line's curve reads back value-identical.
+
+## 3r. Survey figures (the straight 2D form)
+
+`add_survey_figure(doc, site_face, display_style, figure_style, name, site,
+vertices, layer)` writes a closed straight survey figure (`AECC_SVFIGURE`,
+an entity in model space) in the 2D record form the application writes
+against its SQLite survey database (the 2026-11-27 svfig capture's
+app-written records: TESTFIG1 of state1.dwg `0x2647` and LONG-NAME-CAPTURE-…
+of captures.dwg `0x2643`; the 2D record of CURVED-CAPTURE-1 `0x2654` pins
+the same class stream — the arc lives only in the application's object
+model, so a written figure is straight by construction, and curved or 3D
+DB-route figures stay unwritten: the record keeps neither bulges nor the
+z values). `vertices` is the traverse (three or more finite points; the
+record's count word is vertices + 1 and the last entry repeats the first —
+the closed figure's closure), `site` the site name the texts keep, and the
+three references the record's handle stream keeps are the site's face
+(`AECC_PARCEL`, an entity record), the figure's display style
+(`AECC_FEATURE_STYLE`, referenced twice) and the figure style
+(`AECC_SVFIGURE_STYLE`); the record carries no survey-network reference —
+the network association lives in the survey database alone.
+
+```text
+head (513 bits to the entries):
+  BL 80, 0, 80, 80, 0, BL 0x045F0210, BL(byte) 0x20, BL 0 x3, BL 0x901,
+  2 bits 3, GUID (the survey database's 128-bit id), 11 bits,
+  the per-figure block (81 bits) — head bits [216,344) and [355,436) are
+  the application's own and appear in no other record of the drawing, so
+  the writer carries them from the drawing's own straight-2D survey figure
+  and refuses a drawing that has none: a survey figure joins the drawing's
+  survey database, and a writer that invented a database id would write a
+  figure belonging to no database
+67-bit straight tail (eight 0x18 bytes, then 001), 8-bit count word,
+2 bits 0, count x {RD x, 2 bits 0, RD y, 4 bits 1000}   (z is absent),
+17-bit trailer 01011111000000100
+references: soft 0, hard display style, hard display style, soft 0,
+  hard figure style, soft 0, hard site face
+texts: "AeccImpSvFigure", "", "", name, site
+graphic image (kind 3): the traverse's bbox rectangle — one closed
+  five-point axis-aligned rectangle at z 0 under the
+  "AeccDbSvFigure (AeccSurvey130)" schema word, the origin 0.1 drawing
+  units past the low corner. The application's own corners are recomputed
+  from its database and sit within the shared solved-point tolerance of
+  the cache doubles without matching them bit for bit (the pins' corners:
+  three of TESTFIG1's four reproduce exactly under the nearest-multiple-
+  of-256-ulps rounding the writer emits, the fourth 0xD0 ulps off; all of
+  CURVED's own-PI corners exact).
+```
+
+The head's context block (head bits [0,355): the class words, the schema
+word `0x045F0210` and the database GUID) is bit-identical across all four
+of the capture's app-written records — one survey database. Whether it is
+also identical across databases is unproven (the one-context-change
+experiment is the named follow-up); the writer never needs the answer,
+since it carries the block from the drawing's own figure.
 
 ## 4. Reference check
 
@@ -4388,7 +4517,9 @@ taken from the records and checked bit for bit against them.
 | gravity pipe networks: every structure and pipe family of the default parts list, every catalog pipe size, structures of any catalog size, connections | partly (part positions, pipe ends, connector counts, part definition fields) | yes (a new drawing gets the default parts list and styles, §3m) | yes (§3m) | not needed (the application recomputes outlines, lengths and extents) | the catalog's body solids |
 | pressure networks: every pipe, elbow, tee, cross and gate valve size of the default catalog (straight and curved pipes), connections | yes (ports: positions, directions, joint sizes, connections; pipe ends and bulge, part positions and rotations) | yes (a new drawing gets the default pressure part list and styles, §3n) | yes (§3n) | not needed | part kinds of other catalogs, the catalog's body solids |
 | gradings: the root group tree | yes (§3o) | yes (the empty form and the empty-membership named group, §3o) | yes (the empty form: opens without a dialog, audit clean, the API reads the record as the grading-group class under its default name, an application save keeps it bit for bit; the named group: this round's adopt leg) | not needed | member gradings (§3o); gradings, mass haul (§6a) |
+| gradings: the minimal entity (the pool-head form) | yes (the skeleton fields, §3p) | yes (the null-reference pool-head form, `add_grading_pool_head`, §3p) | yes (§3p: the 3/3 adopt leg and the 2026-11-30 pool leg, 4/4 managed with the heads kept bit-identical through the adopt-save; the emitted class stream bit-exact against the recorded adopted emission) | not needed (the application rebuilds the record's solution state on adopt) | the solution-state tail (app-owned, rewritten on adopt); non-null references (§3p) |
 | mass haul lines (the create path) | partly (mass haul line and view frame) | yes (§3q) | yes (§3q: managed MassHaulLine, name and style read back, audit 0, save accepted; the app save rewrites only the unnamed head word) | not needed | the view (`AECC_MASS_HAUL_VIEW`) and the update path's 166-vertex display construction (§6a); the line style record |
+| survey figures of the straight 2D database form | yes (name, site, traverse, elevations; §3r) | yes (§3r) | the class stream is bit-exact against the capture's records behind the carried context (§3r); the application-side adopt attempt is recorded in the PR (pending host: the application crashed twice around the attempt — the file's open, audit and census-read all answered before the second crash) | not needed | curved and 3D database-route figures (the bulge and the z values are not projected into the record); open figures (unproven head flags); a drawing without its own survey figure (the database context is not inventable) |
 
 ### 6b. Options per kind
 

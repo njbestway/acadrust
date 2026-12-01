@@ -37,6 +37,7 @@ mod section_band;
 mod section_view;
 mod site;
 mod stormwater;
+mod survey_figure;
 mod support;
 mod templates;
 mod tin;
@@ -48,7 +49,7 @@ mod valignment_station_labels;
 
 pub use assembly::{add_assembly, add_pkt_subassembly, add_pkt_subassembly_on, PktSource};
 pub use section_band::add_section_data_band_label_group;
-pub use alignment::{add_curb_return, add_curb_return_with, CurbReturnCurve, add_alignment, add_alignment_with_curves, add_offset_alignment, add_offset_alignment_with_widenings, add_alignment_of_kind, add_design_speeds, add_station_equations, add_superelevation, CriticalStation, CriticalStationKind, SuperelevationCurve, AlignmentKind, VertexCurve, Widening};
+pub use alignment::{add_curb_return, add_curb_return_with, add_curb_return_with_profile, CurbReturnProfile, CurbReturnCurve, add_alignment, add_alignment_with_curves, add_offset_alignment, add_offset_alignment_with_widenings, add_alignment_of_kind, add_alignment_with_best_fit_regression, add_design_speeds, add_station_equations, add_superelevation, CriticalStation, CriticalStationKind, SuperelevationCurve, AlignmentKind, BestFitRegression, VertexCurve, Widening};
 pub use alignment_labels::{add_alignment_label_group, AlignmentGroupLabel, AlignmentLabelGroup, AlignmentLabelGroupKind, LabelKeyValue, LabelOverrideProperty, LabelOverrideValue};
 pub use valignment_labels::{add_valignment_curve_label_group, CurveKind, CurveLabelGroup, ClassRun, default_class_run};
 pub use valignment_station_labels::{add_valignment_station_label_group, StationLabelGroup, StationLabelGroupKind};
@@ -59,14 +60,15 @@ pub use network_structure_sizes::{add_structure_of_size, network_structure_size_
 pub use pressure::{add_pressure_appurtenance, add_pressure_arc_pipe, add_pressure_cross, add_pressure_fitting, add_pressure_network, add_pressure_part, add_pressure_pipe, add_pressure_pipe_of_size, add_pressure_tee, connect_pressure_parts, pressure_part_descriptions};
 pub use groups::{add_point_group, add_point_group_query, set_point_group, set_point_group_draw_order, set_point_group_overrides, set_point_group_query, set_point_group_styles, Comparison, PointAttribute, PointQuery, QueryConstant, QueryExpression};
 pub use grading::{add_grading_group_named, add_grading_group_tree};
-pub use grading_entity::{add_grading_minimal, GradingSkeleton};
+pub use grading_entity::{add_grading_minimal, add_grading_pool_head, GradingSkeleton};
 pub use profile::{add_profile, add_profile_entities, add_profile_with_curves, add_static_profile, add_surface_profile, ProfileEntity, VerticalCurve, add_offset_profile};
 pub use profile_view::{add_profile_view, add_profile_view_with_bands, add_profile_view_with_range, add_profile_view_style, add_profile_view_with_style, add_profile_view_style_with};
 pub use bands::{BandKind, BandStagger, ProfileViewBand};
 pub use sample_lines::{add_sample_line, add_sample_line_through, add_sample_line_group, add_sections};
 pub use mass_haul::add_mass_haul_line;
+pub use survey_figure::add_survey_figure;
 pub use section_view::{add_section_view, add_section_view_group};
-pub use site::{add_alignment_on_site, add_feature_line, add_lot_line, add_parcel, add_parcel_meeting, add_feature_line_vertices, feature_line_vertices, parcel_name, FeatureLineVertex, add_site, set_feature_line_vertices, PARCEL_STYLE_NAME, PARCEL_NUMBER, auto_feature_line_vertices};
+pub use site::{add_alignment_on_site, add_feature_line, add_lot_line, add_parcel, add_parcel_meeting, add_parcel_without_segment, add_parcel_segment_record, add_parcel_drawn_rings, add_feature_line_vertices, feature_line_vertices, parcel_name, FeatureLineVertex, DrawnRing, add_site, set_feature_line_vertices, PARCEL_STYLE_NAME, PARCEL_NUMBER, auto_feature_line_vertices};
 pub use stormwater::{
     add_channel, add_pond, add_underground_storage, stormwater_component_versions,
     stormwater_model_context, stormwater_schema_root, StormWaterComponentContext,
@@ -76,4 +78,4 @@ pub use points::{add_cogo_point, cogo_points, create_cogo_point, point_creation_
 pub use label_style::{add_label_style, add_point_label_style, label_style, LabelStyle};
 pub use support::ensure_civil;
 pub use user_properties::{add_point_choice_property, add_point_property, add_point_property_classification, point_properties, set_cogo_point_property};
-pub use tin::{add_empty_tin_surface, add_tin_surface, add_tin_surface_hidden, add_tin_surface_with, add_tin_surface_with_hidden};
+pub use tin::{add_empty_tin_surface, add_tin_surface, add_tin_surface_copy, add_tin_surface_hidden, add_tin_surface_with, add_tin_surface_with_hidden, add_tin_surface_with_properties, command_surface_style, default_surface_style, SurfaceProperties};
