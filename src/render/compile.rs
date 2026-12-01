@@ -18,7 +18,10 @@ use super::visual_style;
 use super::CompileOptions;
 
 pub(crate) fn compile(doc: &CadDocument, options: &CompileOptions) -> Scene {
-    let visual = visual_style::resolve(doc, &options.visual_style);
+    let mut visual = visual_style::resolve(doc, &options.visual_style);
+    if let Some(linetypes) = options.linetypes {
+        visual.linetypes = linetypes;
+    }
     let block = match &options.space {
         super::DisplaySpace::Model => Some("*Model_Space".to_string()),
         super::DisplaySpace::Layout(name) => super::sheet::layout_block_name(doc, name),
@@ -58,6 +61,7 @@ pub(crate) fn compile(doc: &CadDocument, options: &CompileOptions) -> Scene {
         solid_style: options.solid_style,
         chord_tolerance: options.chord_tolerance,
         include_hidden_layers: options.include_hidden_layers,
+        linetypes: options.linetypes,
         active_transform: Transform::identity(),
         budget: options.max_vertices.map(VertexBudget::new),
         model_bounds: Vec::new(),
@@ -65,10 +69,139 @@ pub(crate) fn compile(doc: &CadDocument, options: &CompileOptions) -> Scene {
         decorated_sources: Vec::new(),
         viewport_cull: None,
         model_viewports: 0,
+        current_viewport: None,
+        template_viewports: if sheet { template_viewports(doc, &block) } else { HashSet::new() },
         styles: StyleCache::default(),
     };
     compiler.walk_block(&block, &Frame::model(), &Transform::identity(), &[]);
     compiler.scene
+}
+
+/// Template viewports of the drawing views on sheet `block`. A drawing view
+/// has a border (`ViewBorder`) and two viewports with its rectangle: the
+/// active one, the real camera the border names, and a template looking at
+/// the source model from above. AutoCAD draws the active one only.
+fn template_viewports(doc: &CadDocument, block: &str) -> HashSet<Handle> {
+    let entities: Vec<&EntityType> = doc.entities_in_block(block).collect();
+    let borders: Vec<&crate::entities::ViewBorder> = entities
+        .iter()
+        .filter_map(|entity| match entity {
+            EntityType::ViewBorder(border) => Some(border),
+            _ => None,
+        })
+        .collect();
+    if borders.is_empty() {
+        return HashSet::new();
+    }
+    let close = |a: f64, b: f64| (a - b).abs() <= 1e-6 * (1.0 + a.abs().max(b.abs()));
+    entities
+        .iter()
+        .filter_map(|entity| match entity {
+            EntityType::Viewport(viewport) => Some(viewport),
+            _ => None,
+        })
+        .filter(|viewport| {
+            borders.iter().any(|border| {
+                border.active_viewport != viewport.common.handle
+                    && close(border.max[0] - border.min[0], viewport.width)
+                    && close(border.max[1] - border.min[1], viewport.height)
+                    && close((border.min[0] + border.max[0]) / 2.0, viewport.center.x)
+                    && close((border.min[1] + border.max[1]) / 2.0, viewport.center.y)
+            })
+        })
+        .map(|viewport| viewport.common.handle)
+        .collect()
+}
+
+/// Cuts a ring at its proper self-crossings (two non-adjacent segments that
+/// cross strictly inside both) into simple rings: a bow tie gives its two
+/// triangles. Recursion is bounded; a pathological ring is kept as it is.
+fn split_self_crossings(ring: &[Vector2], depth: usize) -> Vec<Vec<Vector2>> {
+    let n = ring.len();
+    if !(4..=4096).contains(&n) || depth > 32 {
+        return vec![ring.to_vec()];
+    }
+    for i in 0..n {
+        let (a, b) = (ring[i], ring[(i + 1) % n]);
+        for j in i + 2..n {
+            if i == 0 && j == n - 1 {
+                continue;
+            }
+            let (c, d) = (ring[j], ring[(j + 1) % n]);
+            if let Some(p) = proper_crossing(a, b, c, d) {
+                // The crossing goes last: the nesting test samples the first
+                // vertex, which must not lie on the other lobe.
+                let mut first = ring[i + 1..=j].to_vec();
+                first.push(p);
+                let mut second = ring[j + 1..].to_vec();
+                second.extend_from_slice(&ring[..=i]);
+                second.push(p);
+                let mut out = split_self_crossings(&first, depth + 1);
+                out.extend(split_self_crossings(&second, depth + 1));
+                return out;
+            }
+        }
+    }
+    vec![ring.to_vec()]
+}
+
+/// Crossing point strictly inside both segments `ab` and `cd`.
+fn proper_crossing(a: Vector2, b: Vector2, c: Vector2, d: Vector2) -> Option<Vector2> {
+    let (r, s) = (b - a, d - c);
+    let denominator = r.x * s.y - r.y * s.x;
+    if denominator.abs() < 1e-12 {
+        return None;
+    }
+    let q = c - a;
+    let t = (q.x * s.y - q.y * s.x) / denominator;
+    let u = (q.x * r.y - q.y * r.x) / denominator;
+    let eps = 1e-9;
+    (t > eps && t < 1.0 - eps && u > eps && u < 1.0 - eps).then(|| a + r * t)
+}
+
+/// Translates every edge of a hatch boundary loop by `offset` (OCS).
+fn translate_boundary(path: &mut crate::entities::BoundaryPath, offset: Vector2) {
+    use crate::entities::BoundaryEdge;
+    if offset.x == 0.0 && offset.y == 0.0 {
+        return;
+    }
+    for edge in &mut path.edges {
+        match edge {
+            BoundaryEdge::Line(line) => {
+                line.start = line.start + offset;
+                line.end = line.end + offset;
+            }
+            BoundaryEdge::CircularArc(arc) => arc.center = arc.center + offset,
+            BoundaryEdge::EllipticArc(arc) => arc.center = arc.center + offset,
+            BoundaryEdge::Spline(spline) => {
+                for point in &mut spline.control_points {
+                    point.x += offset.x;
+                    point.y += offset.y;
+                }
+                for point in &mut spline.fit_points {
+                    *point = *point + offset;
+                }
+            }
+            BoundaryEdge::Polyline(polyline) => {
+                // `z` holds the bulge.
+                for vertex in &mut polyline.vertices {
+                    vertex.x += offset.x;
+                    vertex.y += offset.y;
+                }
+            }
+        }
+    }
+}
+
+/// An external reference whose content is not in this drawing. A block that
+/// still names an xref file (a bound or detached reference keeps its path)
+/// but holds its own entities is ordinary content and is drawn.
+fn is_unresolved_xref(record: &crate::tables::BlockRecord) -> bool {
+    (record.flags.is_xref
+        || record.flags.is_xref_overlay
+        || record.flags.is_external
+        || !record.xref_path.is_empty())
+        && record.entity_handles.is_empty()
 }
 
 fn blank_scene(
@@ -86,6 +219,7 @@ fn blank_scene(
         skipped: Vec::new(),
         fonts: Vec::new(),
         missing_fonts: Vec::new(),
+        dash_vertices: 0,
         visual_style: visual,
         model_lineweight_px_per_mm: options.model_lineweight_px_per_mm,
         sheet_units_per_mm: if sheet {
@@ -145,6 +279,13 @@ struct Compiler<'a> {
     /// Model viewports drawn so far. The first one walks model space whole:
     /// measuring costs one walk, which only pays off from the second viewport.
     model_viewports: usize,
+    /// [`CompileOptions::linetypes`](super::CompileOptions::linetypes).
+    linetypes: Option<bool>,
+    /// Handle of the viewport whose model view is being drawn.
+    current_viewport: Option<Handle>,
+    /// Template viewports of the drawing views of the sheet: drawn by
+    /// AutoCAD only through the active viewport their border names.
+    template_viewports: HashSet<Handle>,
     /// Resolved styles shared by the primitives that use them.
     styles: StyleCache,
 }
@@ -304,11 +445,7 @@ impl Compiler<'_> {
         let Some(record) = self.doc.block_records.get(name) else {
             return;
         };
-        if record.flags.is_xref
-            || record.flags.is_xref_overlay
-            || record.flags.is_external
-            || !record.xref_path.is_empty()
-        {
+        if is_unresolved_xref(record) {
             return;
         }
         let key = name.to_ascii_lowercase();
@@ -317,6 +454,7 @@ impl Compiler<'_> {
         }
         let handles = self.ordered_handles(record);
         let cull = path.is_empty() && key == "*model_space";
+        let top_model = path.is_empty() && key == "*model_space";
         for handle in handles {
             if cull && self.outside_viewport(handle) {
                 continue;
@@ -324,6 +462,9 @@ impl Compiler<'_> {
             let Some(entity) = self.doc.get_entity(handle) else {
                 continue;
             };
+            if top_model && !self.shows_drawing_view(entity) {
+                continue;
+            }
             self.draw(entity, frame, transform, path);
         }
         self.stack.remove(&key);
@@ -348,6 +489,32 @@ impl Compiler<'_> {
             });
         }
         true
+    }
+
+    /// A drawing view (an insert of model documentation, `view_rep_handle`)
+    /// shows only through the viewport it names: neither in model space nor
+    /// through another viewport. Model space reports it as skipped.
+    fn shows_drawing_view(&mut self, entity: &EntityType) -> bool {
+        let EntityType::Insert(insert) = entity else {
+            return true;
+        };
+        let Some(view) = insert.view_rep_handle.filter(|handle| !handle.is_null()) else {
+            return true;
+        };
+        if self.current_viewport == Some(view) {
+            return true;
+        }
+        if !self.sheet {
+            self.scene.skipped.push(SkippedEntity {
+                kind: "Insert".to_string(),
+                reason: "drawing view shows only in its layout viewport".to_string(),
+                source: EntityRef {
+                    handle: insert.common.handle,
+                    insert_path: Vec::new(),
+                },
+            });
+        }
+        false
     }
 
     /// `true` when the viewport being drawn cannot show `handle`, a top-level
@@ -459,6 +626,7 @@ impl Compiler<'_> {
             skipped: Vec::new(),
             fonts: Vec::new(),
             missing_fonts: Vec::new(),
+            dash_vertices: 0,
             visual_style: self.scene.visual_style.clone(),
             model_lineweight_px_per_mm: self.scene.model_lineweight_px_per_mm,
             sheet_units_per_mm: self.scene.sheet_units_per_mm,
@@ -670,7 +838,9 @@ impl Compiler<'_> {
         transform: &Transform,
         path: &[crate::types::Handle],
     ) {
-        if entity.common().invisible {
+        // An invisible viewport hides its frame only: a drawing view's
+        // viewport is invisible and still shows its view.
+        if entity.common().invisible && !(self.sheet && matches!(entity, EntityType::Viewport(_))) {
             return;
         }
         let source = EntityRef {
@@ -907,6 +1077,9 @@ impl Compiler<'_> {
                 }
                 let triangles = wipeout_triangles(wipeout);
                 self.emit_fill(&world(transform, triangles), entity, frame, source, true);
+            }
+            EntityType::Hatch(hatch) if hatch.is_mpolygon => {
+                self.draw_mpolygon(hatch, entity, frame, transform, source);
             }
             EntityType::Hatch(hatch) => {
                 if hatch.is_solid || hatch.gradient_color.is_enabled() {
@@ -1242,6 +1415,14 @@ impl Compiler<'_> {
             });
             return;
         }
+        if self.template_viewports.contains(&viewport.common.handle) {
+            self.scene.skipped.push(SkippedEntity {
+                kind: "Viewport".to_string(),
+                reason: "template viewport of a drawing view".to_string(),
+                source,
+            });
+            return;
+        }
         if !super::sheet::viewport_shows_model(viewport) {
             let reason = if viewport.id == 1 {
                 "paper-space viewport"
@@ -1260,7 +1441,7 @@ impl Compiler<'_> {
         let custom = self.boundary_polygon(viewport.clip_boundary_handle);
         let rect = super::sheet::viewport_rectangle(viewport);
         let clip = super::sheet::map_polygon(transform, custom.as_deref().unwrap_or(&rect));
-        let border = custom.is_none().then_some(rect);
+        let border = (custom.is_none() && !viewport.common.invisible).then_some(rect);
         let center_z = viewport.center.z;
         let to_paper = super::sheet::model_to_paper(viewport).then(transform);
         let saved_scale = self.pattern_scale;
@@ -1277,6 +1458,9 @@ impl Compiler<'_> {
                 &visual_style::VisualStyleRequest::RenderMode(viewport.render_mode),
             )
         };
+        if let Some(linetypes) = self.linetypes {
+            self.visual.linetypes = linetypes;
+        }
         self.scene.visual_style = self.visual.clone();
         self.pattern_scale = if self.doc.header.paper_space_linetype_scaling {
             1.0
@@ -1307,7 +1491,9 @@ impl Compiler<'_> {
                 });
             }
         }
+        let saved_viewport = self.current_viewport.replace(viewport.common.handle);
         self.walk_block("*Model_Space", &Frame::model(), &to_paper, &[]);
+        self.current_viewport = saved_viewport;
         self.model_viewports += 1;
         self.viewport_cull = saved_cull;
         self.pattern_scale = saved_scale;
@@ -1585,11 +1771,7 @@ impl Compiler<'_> {
             });
             return;
         };
-        if record.flags.is_xref
-            || record.flags.is_xref_overlay
-            || record.flags.is_external
-            || !record.xref_path.is_empty()
-        {
+        if is_unresolved_xref(record) {
             self.scene.skipped.push(SkippedEntity {
                 kind: "Insert".to_string(),
                 reason: "unresolved xref".to_string(),
@@ -2061,11 +2243,7 @@ impl Compiler<'_> {
         if record.entity_handles.is_empty() {
             return false;
         }
-        if record.flags.is_xref
-            || record.flags.is_xref_overlay
-            || record.flags.is_external
-            || !record.xref_path.is_empty()
-        {
+        if is_unresolved_xref(record) {
             return false;
         }
         let key = block_name.to_ascii_lowercase();
@@ -2232,7 +2410,7 @@ impl Compiler<'_> {
         let marks = self.drawable_marks(marks);
         let marks = self.measured_marks(marks, || points.to_vec(), entity, frame, &source);
         let lengths: Vec<f64> = marks.iter().map(|mark| mark.length).collect();
-        emit_chain(
+        self.scene.dash_vertices += emit_chain(
             &mut self.scene.strokes,
             points,
             &lengths,
@@ -2250,7 +2428,7 @@ impl Compiler<'_> {
         style: std::sync::Arc<super::scene::Style>,
         source: EntityRef,
     ) {
-        emit_chain(
+        self.scene.dash_vertices += emit_chain(
             &mut self.scene.strokes,
             points,
             lengths,
@@ -2414,7 +2592,7 @@ impl Compiler<'_> {
             &source,
         );
         let lengths: Vec<f64> = marks.iter().map(|mark| mark.length).collect();
-        emit_curve_chain(
+        self.scene.dash_vertices += emit_curve_chain(
             &mut self.scene.strokes,
             curves,
             samples,
@@ -4095,6 +4273,85 @@ impl Compiler<'_> {
         None
     }
 
+    /// MPOLYGON: the loops translated by the offset vector, the fill in the
+    /// fill colour (a monochrome gradient gives its first colour) drawn as a
+    /// plain hatch, the edges of every loop (invalid loops included) in the
+    /// entity's colour and linetype. `POLYDISPLAY` 1 shows the fill only, 2
+    /// the edges only.
+    fn draw_mpolygon(
+        &mut self,
+        hatch: &crate::entities::Hatch,
+        entity: &EntityType,
+        frame: &Frame,
+        transform: &Transform,
+        source: EntityRef,
+    ) {
+        let display = self
+            .doc
+            .drawing_variable("POLYDISPLAY")
+            .and_then(|value| value.trim().parse::<i32>().ok());
+        let offset = hatch.mpolygon_x_direction;
+        let mut placed = hatch.clone();
+        placed.is_mpolygon = false;
+        for path in placed.paths.iter_mut().chain(placed.mpolygon_invalid_loops.iter_mut()) {
+            translate_boundary(path, offset);
+        }
+        if display != Some(2) {
+            let mut fill = placed.clone();
+            fill.mpolygon_invalid_loops.clear();
+            fill.common.color = match fill.gradient_color.colors.first() {
+                Some(first) if fill.gradient_color.enabled => first.color,
+                _ => hatch.mpolygon_hatch_color,
+            };
+            fill.gradient_color.enabled = false;
+            // A loop that crosses itself (a bow tie) fills each of its lobes:
+            // the loops are cut at their crossings, then filled even-odd.
+            let rings: Vec<Vec<Vector2>> = fill
+                .paths
+                .iter()
+                .map(|path| {
+                    super::curves::path_ring(&fill, path)
+                        .into_iter()
+                        .map(|point| Vector2::new(point.x, point.y))
+                        .collect::<Vec<_>>()
+                })
+                .flat_map(|ring| split_self_crossings(&ring, 0))
+                .filter(|ring| ring.len() >= 3)
+                .collect();
+            fill.paths = rings
+                .into_iter()
+                .map(|ring| {
+                    let mut path = crate::entities::BoundaryPath::new();
+                    let mut edge = crate::entities::PolylineEdge::new(ring, true);
+                    edge.is_closed = true;
+                    path.add_edge(crate::entities::BoundaryEdge::Polyline(edge));
+                    path
+                })
+                .collect();
+            fill.style = crate::entities::HatchStyleType::Normal;
+            // The pattern of a patterned MPOLYGON has no linetype.
+            fill.common.linetype = "Continuous".to_string();
+            fill.common.linetype_handle = None;
+            if fill.pattern.name.trim().eq_ignore_ascii_case("SOLID") {
+                fill.is_solid = true;
+            }
+            self.draw_inner(
+                &EntityType::Hatch(Box::new(fill)),
+                frame,
+                transform,
+                &source.insert_path,
+            );
+        }
+        if display != Some(1) {
+            self.emit_hatch_boundary(&placed, entity, frame, transform, &source);
+            if !placed.mpolygon_invalid_loops.is_empty() {
+                let mut invalid = placed.clone();
+                invalid.paths = std::mem::take(&mut invalid.mpolygon_invalid_loops);
+                self.emit_hatch_boundary(&invalid, entity, frame, transform, &source);
+            }
+        }
+    }
+
     /// The boundary paths of `hatch`, as strokes.
     fn emit_hatch_boundary(
         &mut self,
@@ -4247,6 +4504,7 @@ fn clip_viewport_depth(
         .extend(glyphs.into_iter().filter(|glyph| visible(glyph.anchor)));
 }
 
+/// Returns the vertices of the dashes it emitted (0 for a continuous chain).
 fn emit_chain(
     strokes: &mut Vec<Stroke>,
     points: &[Vector3],
@@ -4254,13 +4512,13 @@ fn emit_chain(
     style: std::sync::Arc<super::scene::Style>,
     source: EntityRef,
     path: DrawPath,
-) {
+) -> usize {
     if points.len() < 2 {
-        return;
+        return 0;
     }
     let length = polyline_length(points);
     if length <= 1e-12 {
-        return;
+        return 0;
     }
     let patterned = elements.iter().any(|element| element.abs() > 1e-12);
     if !patterned {
@@ -4273,8 +4531,9 @@ fn emit_chain(
             path,
             curves: Vec::new(),
         });
-        return;
+        return 0;
     }
+    let before = strokes.len();
     let runs = fit_runs(length, elements);
     for piece in runs_on_segments(points, &runs) {
         let (points, dot) = match piece {
@@ -4291,8 +4550,10 @@ fn emit_chain(
             curves: Vec::new(),
         });
     }
+    strokes[before..].iter().map(|stroke| stroke.points.len()).sum()
 }
 
+/// Returns the vertices of the dashes it emitted (0 for a continuous chain).
 fn emit_curve_chain(
     strokes: &mut Vec<Stroke>,
     curves: &[Curve],
@@ -4301,14 +4562,13 @@ fn emit_curve_chain(
     style: std::sync::Arc<super::scene::Style>,
     source: EntityRef,
     path: DrawPath,
-) {
+) -> usize {
     if curves.is_empty() {
-        emit_chain(strokes, samples, elements, style, source, path);
-        return;
+        return emit_chain(strokes, samples, elements, style, source, path);
     }
     let length = path_length(curves);
     if length <= 1e-12 {
-        return;
+        return 0;
     }
     let patterned = elements.iter().any(|element| element.abs() > 1e-12);
     if !patterned {
@@ -4329,8 +4589,9 @@ fn emit_curve_chain(
             path,
             curves: curves.to_vec(),
         });
-        return;
+        return 0;
     }
+    let before = strokes.len();
     for run in &fit_runs(length, elements) {
         match *run {
             Run::Dash { start, end } => {
@@ -4367,6 +4628,7 @@ fn emit_curve_chain(
             }
         }
     }
+    strokes[before..].iter().map(|stroke| stroke.points.len()).sum()
 }
 
 fn sort_table<'a>(
@@ -5998,6 +6260,17 @@ fn polyline2d_points(poly: &crate::entities::Polyline2D) -> Vec<Vector3> {
 }
 
 pub(crate) fn tessellate_bulge(start: Vector3, end: Vector3, bulge: f64) -> Vec<Vector3> {
+    tessellate_bulge_stepped(start, end, bulge, 10.0, 128)
+}
+
+/// [`tessellate_bulge`] at `step_degrees` per segment, at most `max_steps`.
+pub(crate) fn tessellate_bulge_stepped(
+    start: Vector3,
+    end: Vector3,
+    bulge: f64,
+    step_degrees: f64,
+    max_steps: usize,
+) -> Vec<Vector3> {
     if bulge.abs() < 1e-10 {
         return vec![start, end];
     }
@@ -6022,7 +6295,7 @@ pub(crate) fn tessellate_bulge(start: Vector3, end: Vector3, bulge: f64) -> Vec<
     } else if bulge < 0.0 && sweep > 0.0 {
         sweep -= std::f64::consts::TAU;
     }
-    let steps = ((sweep.abs() / 10.0_f64.to_radians()).ceil() as usize).clamp(2, 128);
+    let steps = ((sweep.abs() / step_degrees.to_radians()).ceil() as usize).clamp(2, max_steps);
     (0..=steps)
         .map(|step| {
             let angle = start_angle + sweep * step as f64 / steps as f64;
