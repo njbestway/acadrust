@@ -93,6 +93,7 @@ pub(super) fn census(d: &CadDocument) -> Result<u64> {
         block_visibility_params: _,
         context_scales: _,
         block_representations: _,
+        dynamic_block_evaluation: _,
         fields: _,
         summary_info: _,
         source_path: _,

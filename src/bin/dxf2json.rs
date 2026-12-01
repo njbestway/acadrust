@@ -51,6 +51,21 @@ struct Cli {
     /// 合并 XREF 绑定图层（将 "图层名 @ N" 合并到基础图层）
     #[arg(long = "merge-xref")]
     merge_xref: bool,
+
+    /// 解析外部参照（XREF）：按 BlockRecord.xref_path 加载参照图纸并绑定几何，
+    /// 支持嵌套/循环检测与 XCLIP 裁剪（Bind 命名：XREF$0$图层）
+    #[arg(long = "resolve-xref")]
+    resolve_xref: bool,
+
+    /// 求值动态块（Visibility/Move/Rotate/Scale/Flip/Stretch 核心动作子集）：
+    /// 从定义几何 + 保存态参数重算 INSERT 几何；不支持的动作回退保存态几何
+    #[arg(long = "eval-dynamic")]
+    eval_dynamic: bool,
+
+    /// 刷新动态文本字段（AcObjProp 对象属性/AcVar/AcExpr 公式等）：
+    /// 重算 MTEXT/TEXT/属性的缓存文本；无法求值的字段保留保存态文本
+    #[arg(long = "eval-fields")]
+    eval_fields: bool,
 }
 
 // ── 弧线离散化最小角度步长（弧度），6° ──
@@ -203,6 +218,22 @@ fn main() -> acadrust::Result<()> {
     Ok(())
 }
 
+/// 字段刷新的宿主环境：仅提供壁钟（日期类字段）；其余保持引擎的
+/// “不知道”默认值（登录名/环境变量等保留缓存文本）。
+#[cfg(not(feature = "server"))]
+struct CliFieldContext;
+
+#[cfg(not(feature = "server"))]
+impl acadrust::fields::FieldContext for CliFieldContext {
+    fn now_julian(&self) -> f64 {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
+        secs / 86400.0 + 2440587.5
+    }
+}
+
 /// 处理单个 DXF/DWG 文件
 #[cfg(not(feature = "server"))]
 fn process_file(input_file: &str, cli: &Cli) -> acadrust::Result<()> {
@@ -217,7 +248,7 @@ fn process_file(input_file: &str, cli: &Cli) -> acadrust::Result<()> {
         .to_lowercase();
 
     let t0 = Instant::now();
-    let doc = if ext == "dwg" {
+    let mut doc = if ext == "dwg" {
         if !cli.quiet {
             println!("Reading DWG: {}", input_file);
         }
@@ -229,6 +260,76 @@ fn process_file(input_file: &str, cli: &Cli) -> acadrust::Result<()> {
         }
         DxfReader::from_file(input_file)?.read()?
     };
+
+    // 1.2 动态块求值开关（作用于后续 explode 路径）
+    doc.dynamic_block_evaluation = cli.eval_dynamic;
+
+    // 1.5 解析外部参照（可选）：相对路径按“引用图纸所在目录”锚定（AutoCAD
+    // 默认保存相对路径），根图纸回退到输入文件目录
+    if cli.resolve_xref {
+        let base_dir = Path::new(input_file)
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_default();
+        let mut resolver = |xref_path: &str, parent: &CadDocument| -> Option<CadDocument> {
+            let raw = xref_path.replace('\\', "/");
+            let candidate = Path::new(&raw);
+            let full = if candidate.is_absolute() {
+                candidate.to_path_buf()
+            } else {
+                // Nested references resolve against the *referencing*
+                // drawing's directory, not the root input directory.
+                let anchor = parent
+                    .source_path
+                    .as_deref()
+                    .and_then(|path| Path::new(path).parent())
+                    .map(|dir| dir.to_path_buf())
+                    .unwrap_or_else(|| base_dir.clone());
+                anchor.join(candidate)
+            };
+            let ext = full
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("dwg")
+                .to_lowercase();
+            let loaded = if ext == "dxf" {
+                DxfReader::from_file(&full).ok()?.read().ok()
+            } else {
+                DwgReader::from_file(&full).ok()?.read().ok()
+            };
+            if loaded.is_none() {
+                eprintln!("[WARN] Xref not loadable: {}", full.display());
+            }
+            loaded
+        };
+        let report = doc.resolve_xrefs(&mut resolver);
+        if !cli.quiet {
+            println!(
+                "  XREF resolved: {} ({} entities), skipped: {}",
+                report.resolved.len(),
+                report.entities_added(),
+                report.skipped.len()
+            );
+            for skipped in &report.skipped {
+                println!(
+                    "    [skip] {} ({}) -> {:?}",
+                    skipped.block_name, skipped.path, skipped.reason
+                );
+            }
+        }
+    }
+
+    // 1.6 字段刷新（可选）：重算字段宿主文本的缓存值，无法求值的保留保存态
+    if cli.eval_fields {
+        let report = doc.refresh_fields(&CliFieldContext);
+        if !cli.quiet {
+            println!(
+                "  Fields refreshed: {}, kept cached: {}",
+                report.refreshed.len(),
+                report.kept.len()
+            );
+        }
+    }
     if !cli.quiet {
         println!(
             "  Version: {}, Layers: {}, Entities: {} ({:.2}s)",

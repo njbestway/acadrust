@@ -34,7 +34,7 @@ impl CadDocument {
             .map(|(_, h)| *h)
     }
 
-    fn block_graph(&self, definition: Handle) -> Option<&BlockEvaluationGraph> {
+    pub(crate) fn block_graph(&self, definition: Handle) -> Option<&BlockEvaluationGraph> {
         let dict = if self.dwg_source_version.is_some() {
             *self.xdic_by_handle.get(&definition)?
         } else {
@@ -97,7 +97,7 @@ impl CadDocument {
         })
     }
 
-    fn saved_parameter(&self, insert: Handle, node: i32) -> Option<&XRecord> {
+    pub(crate) fn saved_parameter(&self, insert: Handle, node: i32) -> Option<&XRecord> {
         let mut dict = self.extension_dictionary_handle(insert)?;
         for key in [
             "AcDbBlockRepresentation",
@@ -516,7 +516,7 @@ impl CadDocument {
     }
 }
 
-fn cache_points(record: &XRecord) -> Vec<Vector3> {
+pub(crate) fn cache_points(record: &XRecord) -> Vec<Vector3> {
     record
         .entries
         .iter()
@@ -526,13 +526,13 @@ fn cache_points(record: &XRecord) -> Vec<Vector3> {
         })
         .collect()
 }
-fn cache_text(record: &XRecord) -> Option<String> {
+pub(crate) fn cache_text(record: &XRecord) -> Option<String> {
     record.entries.iter().find_map(|e| match &e.value {
         XRecordValue::String(v) if e.code == 1 => Some(v.clone()),
         _ => None,
     })
 }
-fn cache_flip(record: &XRecord) -> Option<i16> {
+pub(crate) fn cache_flip(record: &XRecord) -> Option<i16> {
     record
         .entries
         .iter()
@@ -543,14 +543,14 @@ fn cache_flip(record: &XRecord) -> Option<i16> {
             _ => None,
         })
 }
-fn points(p: &BlockTwoPointParameter, record: Option<&XRecord>) -> (Vector3, Vector3) {
+pub(crate) fn points(p: &BlockTwoPointParameter, record: Option<&XRecord>) -> (Vector3, Vector3) {
     let points = record.map(cache_points).unwrap_or_default();
     (
         points.first().copied().unwrap_or(p.definition_base_point),
         points.get(1).copied().unwrap_or(p.definition_end_point),
     )
 }
-fn angle(v: Vector3) -> f64 {
+pub(crate) fn angle(v: Vector3) -> f64 {
     v.y.atan2(v.x).rem_euclid(std::f64::consts::TAU)
 }
 fn choices(set: &BlockParameterValueSet) -> Vec<BlockEvalValue> {

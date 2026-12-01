@@ -125,10 +125,16 @@ pub use legacy_header::LegacyHeaderState;
 pub use semantic_inventory::*;
 mod block_graph;
 pub use block_graph::BlockGraph;
+mod dynamic_block;
 mod dynamic_properties;
 mod explode;
 mod mirror;
+mod xref;
 pub use dynamic_properties::DynamicBlockProperty;
+pub use dynamic_block::{DynamicBlockEvaluation, DynamicEvalReport};
+pub use xref::{
+    XrefResolveOptions, XrefResolveReport, XrefResolved, XrefResolver, XrefSkipReason, XrefSkipped,
+};
 
 #[cfg(feature = "serde")]
 fn default_sketch_tolerance() -> f64 {
@@ -1398,6 +1404,15 @@ pub struct CadDocument {
     /// objects stay verbatim as `ObjectType::Unknown`.
     pub block_representations: HashMap<Handle, Handle>,
 
+    /// Opt-in dynamic-block evaluation during document-aware EXPLODE
+    /// (`Insert::explode_from_document*`). When set, an INSERT whose dynamic
+    /// definition can be resolved is re-evaluated from the definition geometry
+    /// plus its saved parameter state (visibility filtering and the core
+    /// action subset); evaluation failure or unsupported actions fall back to
+    /// the referenced block's stored geometry. Off by default: the baked
+    /// anonymous representation is already correct for the saved state.
+    pub dynamic_block_evaluation: bool,
+
     /// AcDbField definitions, keyed by field-object handle. A *side* view: the
     /// FIELD objects stay verbatim in `objects` as `ObjectType::Unknown` for DWG
     /// round-trip, while this exposes the evaluator id and field-code string so
@@ -1659,6 +1674,7 @@ impl CadDocument {
             block_visibility_params: HashMap::new(),
             context_scales: HashMap::new(),
             block_representations: HashMap::new(),
+            dynamic_block_evaluation: false,
             fields: HashMap::new(),
             summary_info: SummaryInfo::default(),
             source_path: None,

@@ -10,9 +10,10 @@
 //!
 //! A field-hosting entity (usually an MTEXT) stores only the *cached* evaluated
 //! text, frozen at the last save. [`resolve`] recomputes it against the current
-//! context. Anything it can't evaluate — an unknown `getvar`, an unsupported
-//! evaluator (`AcExpr` table sums, `AcObjProp` object properties) — yields
-//! `None`, and the caller keeps the cached text.
+//! context, and [`CadDocument::refresh_fields`] applies that to every hosting
+//! text in the document. Anything the engine can't evaluate — an unknown
+//! `getvar`, an evaluator it does not know, a referenced object that is missing
+//! — yields `None`, and the caller keeps the cached text.
 
 use crate::document::{CadDocument, FieldDef};
 use crate::entities::table::{CellValue, CellValueType, Table};
@@ -139,6 +140,15 @@ pub fn resolve_handle(
 ) -> Option<String> {
     let field = doc.fields.get(&field_handle)?;
     eval_field(doc, field, ctx, host)
+}
+
+/// Outcome of [`CadDocument::refresh_fields`]: `refreshed` hosts had their
+/// cached text recomputed; `kept` hosts hold a field that could not be fully
+/// evaluated and retain the text frozen at the last save.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FieldRefreshReport {
+    pub refreshed: Vec<Handle>,
+    pub kept: Vec<Handle>,
 }
 
 // ── linkage ────────────────────────────────────────────────────────────────
@@ -3996,6 +4006,40 @@ impl CadDocument {
             d.add_entry("ACAD_FIELDLIST", h);
         }
         h
+    }
+
+    /// Re-evaluate every field-hosting text (MTEXT, TEXT, attribute
+    /// definitions, and attributes inside block references) against `ctx`,
+    /// replacing the cached display text where evaluation succeeds. A field
+    /// that cannot be fully evaluated keeps its cached text — the same
+    /// contract as [`resolve`]. Only the host text is rewritten; the FIELD
+    /// objects' own cached values are left as stored (AutoCAD re-evaluates
+    /// them on open according to FIELDEVAL).
+    pub fn refresh_fields(&mut self, ctx: &dyn FieldContext) -> FieldRefreshReport {
+        let mut report = FieldRefreshReport::default();
+        if self.fields.is_empty() {
+            return report;
+        }
+        // The `_text` container's owner chain names the entity whose cached
+        // text the field renders; one refresh per host, in handle order.
+        let mut hosts: Vec<Handle> = self
+            .fields
+            .values()
+            .filter(|f| f.evaluator == "_text")
+            .filter_map(|f| host_of(self, f))
+            .collect();
+        hosts.sort_by_key(|h| u64::from(*h));
+        hosts.dedup();
+        for host in hosts {
+            match resolve(self, host, ctx) {
+                Some(text) => {
+                    self.text_host(host, |_, cached, _| *cached = text.clone());
+                    report.refreshed.push(host);
+                }
+                None => report.kept.push(host),
+            }
+        }
+        report
     }
 
     fn text_host<R>(

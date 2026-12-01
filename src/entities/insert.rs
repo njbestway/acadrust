@@ -413,15 +413,18 @@ impl Insert {
     /// * **Arc** — with uniform XY scale the arc is reconstructed from
     ///   transformed vertices.  With non-uniform XY scale the arc is
     ///   converted to an [`Ellipse`] (elliptical arc).
-    /// * **Circle** — converted to an [`Ellipse`] with `ratio = 1.0`
-    ///   so that non-uniform scales produce a correct ellipse.
-    /// * All other entities are cloned and
-    ///   [`apply_transform`](Entity::apply_transform) is called.
+    /// * **Circle** — preserved as a Circle when the transform keeps its
+    ///   plane similar (uniform XY scale); converted to an [`Ellipse`]
+    ///   under non-uniform scale so the result stays a correct ellipse.
+    /// * All other entities (including attribute definitions) are cloned
+    ///   and [`apply_transform`](Entity::apply_transform) is called.
     pub fn explode(&self, block_entities: &[EntityType]) -> Vec<EntityType> {
         // Fast path: when the INSERT transform is a pure translation
-        // (scale=1, rotation=0, normal=Z), skip the expensive per-entity
-        // OCS→WCS conversion and Arc/Circle special handling.
-        // Just clone entities and add the insertion-point offset.
+        // (scale=1, rotation=0, normal=Z), the per-entity OCS→WCS matrix
+        // work and the Arc/Circle similarity branches reduce to an
+        // OCS-aware coordinate offset.  Clone entities and translate them
+        // by the insertion point, with the same entity-type semantics as
+        // the general path (Circle stays Circle, attdefs are restored).
         if !self.is_minsert() && self.is_translation_only() {
             return self.explode_translate_fast(block_entities);
         }
@@ -442,36 +445,21 @@ impl Insert {
     }
 
     /// Fast-path explode for translation-only INSERTs (scale=1, rotation=0,
-    /// normal=Z).  Clones each entity and applies a simple coordinate offset
-    /// via [`translate`](Entity::translate), bypassing the expensive
-    /// OCS→WCS matrix conversion and Arc/Circle special handling in
-    /// [`explode_single`](Self::explode_single).
+    /// normal=Z).  Clones each entity and applies a coordinate offset via
+    /// [`translate`](Entity::translate), which is OCS-aware and therefore
+    /// equivalent to the general path's transform for a pure translation:
+    /// `plane_is_similarity` always holds, so Arc/Circle keep their types
+    /// and [`explode_single`](Self::explode_single)'s special branches
+    /// reduce to the same offset.  Block/BlockEnd markers are skipped and
+    /// attribute definitions are restored as transformed definitions,
+    /// exactly as in the general path.
     fn explode_translate_fast(&self, block_entities: &[EntityType]) -> Vec<EntityType> {
         let offset = self.insert_point;
         let mut result = Vec::with_capacity(block_entities.len());
         let has_offset = offset.x.abs() > 1e-15 || offset.y.abs() > 1e-15 || offset.z.abs() > 1e-15;
         for entity in block_entities {
             match entity {
-                EntityType::Block(_) | EntityType::BlockEnd(_) | EntityType::AttributeDefinition(_) => {}
-                // Circle → Ellipse conversion is needed so downstream code
-                // (renderers, GeoJSON converters) can uniformly handle ellipses.
-                EntityType::Circle(circle) => {
-                    let mut ellipse = crate::entities::Ellipse {
-                        common: circle.common.clone(),
-                        center: if has_offset {
-                            circle.center + offset
-                        } else {
-                            circle.center
-                        },
-                        major_axis: Vector3::UNIT_X * circle.radius,
-                        minor_axis_ratio: 1.0,
-                        start_parameter: 0.0,
-                        end_parameter: std::f64::consts::TAU,
-                        normal: circle.normal,
-                    };
-                    self.resolve_properties(&mut ellipse.common);
-                    result.push(EntityType::Ellipse(ellipse));
-                }
+                EntityType::Block(_) | EntityType::BlockEnd(_) => {}
                 _ => {
                     let mut cloned = entity.clone();
                     if has_offset {
@@ -901,15 +889,36 @@ impl Insert {
             return Vec::new();
         }
 
+        // Opt-in dynamic-block evaluation (P0-2): resolve the definition up
+        // front so the cache key separates INSERTs whose saved parameter
+        // states differ even when they share a block name and transform.
+        let dynamic_def = if document.dynamic_block_evaluation {
+            document
+                .dynamic_definition_for_insert(self.common.handle)
+                .filter(|&def| document.is_dynamic_block(def))
+        } else {
+            None
+        };
+
         // Build a transform-aware cache key: same block with different
-        // transforms must produce different cache entries.
+        // transforms must produce different cache entries. Dynamic
+        // evaluation reads the per-INSERT saved parameter state, so the
+        // INSERT's own handle joins the key too: two INSERTs sharing block
+        // name and transform but holding different saved states must not
+        // share one cached expansion.
         let cache_key = format!(
-            "{}|{:.10}|{:.10}|{:.10}|{:.10}|{:.10}|{:.10}|{:.10}|{:.10}|{:.10}|{:.10}",
+            "{}|{:.10}|{:.10}|{:.10}|{:.10}|{:.10}|{:.10}|{:.10}|{:.10}|{:.10}|{:.10}|{}|{}",
             self.block_name,
             self.insert_point.x, self.insert_point.y, self.insert_point.z,
             self.rotation,
             self.x_scale, self.y_scale, self.z_scale,
             self.normal.x, self.normal.y, self.normal.z,
+            dynamic_def.map(|def| def.value()).unwrap_or(0),
+            if dynamic_def.is_some() {
+                self.common.handle.value()
+            } else {
+                0
+            },
         );
 
         // Fast path: return cached DIRECT expansion (Arc clone, ~10ns per entity).
@@ -936,16 +945,37 @@ impl Insert {
                         _ => None,
                     })
                     .unwrap_or(br.base_point);
+                // Dynamic evaluation substitutes definition-space geometry
+                // only when it is faithful; failure or unsupported actions
+                // fall back to the referenced block's stored geometry.
+                let evaluated = dynamic_def
+                    .and_then(|def| {
+                        document
+                            .evaluate_dynamic_definition(def, self.common.handle, &[])
+                            .ok()
+                    })
+                    .filter(|evaluation| evaluation.report.is_faithful());
+                let (entities, base) = match evaluated {
+                    Some(evaluation) => (evaluation.entities, evaluation.base_point),
+                    None => {
+                        let entities: Vec<EntityType> = br
+                            .entity_handles
+                            .iter()
+                            .filter_map(|h| {
+                                document.entity_index.get(h).map(|&idx| {
+                                    document.entities[idx].as_ref().clone()
+                                })
+                            })
+                            .collect();
+                        (entities, base)
+                    }
+                };
                 let to_base = Transform::from_translation(base * -1.0);
-                let entities: Vec<EntityType> = br
-                    .entity_handles
-                    .iter()
-                    .filter_map(|h| {
-                        document.entity_index.get(h).map(|&idx| {
-                            let mut entity = document.entities[idx].as_ref().clone();
-                            entity.as_entity_mut().apply_transform(&to_base);
-                            entity
-                        })
+                let entities: Vec<EntityType> = entities
+                    .into_iter()
+                    .map(|mut entity| {
+                        entity.as_entity_mut().apply_transform(&to_base);
+                        entity
                     })
                     .collect();
                 self.explode(&entities)
