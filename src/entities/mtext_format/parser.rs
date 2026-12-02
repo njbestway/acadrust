@@ -663,17 +663,12 @@ impl MTextParser {
         self.current_props_mut().second_color = None;
         self.current_props_mut().color_rgb = None;
 
-        // Read color1. ACI runs 0..=256:
-        //   0 (ByBlock) and 256 (ByLayer) mean "reset to layer color",
-        //   represented explicitly as Some(MTextColor::None) so that the
-        //   consumer can distinguish "\C256;" from "no \C code at all".
+        // Read color1. ACI runs 0..=256: from_index maps 0 to ByBlock and 256
+        // to ByLayer, so both stay distinguishable from "no \C code at all"
+        // (MTextColor::None). An out-of-range value is invalid and ignored.
         if let Some(c1) = self.parse_numeric_semicolon_value() {
             if (0..=256).contains(&c1) {
                 self.current_props_mut().color = Some(MTextColor::from_index(c1));
-            } else if c1 == 0 || c1 == 256 {
-                // Explicitly mark "reset to ByLayer" so the downstream color
-                // resolver can use the layer color instead of the entity color.
-                self.current_props_mut().color = Some(MTextColor::None);
             }
 
             // Read color2 (ending color for gradient)
@@ -1272,10 +1267,46 @@ mod tests {
             Some(MTextColor::Index(1))
         );
         assert_eq!(doc.paragraphs[0].spans[1].text, " normal");
-        // After \C0;; the color is explicitly set to MTextColor::None (ByLayer/ByBlock reset)
+        // \C0; is ACI 0 = ByBlock — an explicit inheritance override, not a
+        // bare "unspecified" color.
         assert_eq!(
             doc.paragraphs[0].spans[1].properties.color,
-            Some(MTextColor::None)
+            Some(MTextColor::ByBlock)
+        );
+    }
+
+    #[test]
+    fn test_parse_color_bylayer_byblock() {
+        // \C256; = ByLayer (use the layer color), \C0; = ByBlock. Both must
+        // stay distinguishable from "no color code" (None) — issue #56.
+        let doc = parse_mtext(r"{\C256;White layer text}", false);
+        assert_eq!(
+            doc.paragraphs[0].spans[0].properties.color,
+            Some(MTextColor::ByLayer)
+        );
+
+        let doc = parse_mtext(r"{\C0;By block text}", false);
+        assert_eq!(
+            doc.paragraphs[0].spans[0].properties.color,
+            Some(MTextColor::ByBlock)
+        );
+    }
+
+    #[test]
+    fn test_parse_color_bylayer_roundtrip() {
+        // \C256; must survive a parse→serialize round-trip so the text keeps
+        // resolving to the layer color (issue #56).
+        let input = r"\fSimSun|b1|i0|c134|p2;\C256;副斜井1820";
+        let doc = parse_mtext(input, false);
+        let out = doc.to_mtext_string();
+        assert!(out.contains("\\C256;"), "ByLayer override dropped: {out}");
+        assert!(out.contains("SimSun|b1|i0|c134|p2"), "font flags dropped: {out}");
+
+        let rt = parse_mtext(&out, false);
+        assert_eq!(rt.to_mtext_string(), out, "round-trip unstable");
+        assert_eq!(
+            rt.paragraphs[0].spans[0].properties.color,
+            Some(MTextColor::ByLayer)
         );
     }
 
