@@ -1157,26 +1157,13 @@ impl<'a> DwgObjectWriter<'a> {
         let mut shape_numbers = Vec::with_capacity(ltype.elements.len());
         let mut shape_flags = Vec::with_capacity(ltype.elements.len());
 
+        // First pass only resolves the text-area offsets and the DWG flags; the
+        // dash fields themselves are written once, by the second pass below.
+        // Emitting them here as well doubles every dash record, and the
+        // read-back then runs out of bits inside the LTYPE object
+        // (type_code=57, "Truncated DWG stream").
         for seg in &ltype.elements {
             let c = seg.complex.as_ref();
-            self.writer.write_bit_double(seg.length);
-            // Shape number: for DWG text elements, this is a byte offset into
-            // the text area; for shape elements, the shape number itself.
-            let shape_num = if let Some(ref cx) = c {
-                if cx.is_text() {
-                    // Text elements use byte offset; 0 is safe default
-                    0i16
-                } else {
-                    cx.shape_number().unwrap_or(0)
-                }
-            } else {
-                0
-            };
-            self.writer.write_bit_short(shape_num);
-            self.writer.write_raw_double(c.map_or(0.0, |cx| cx.offset[0])); // offset x
-            self.writer.write_raw_double(c.map_or(0.0, |cx| cx.offset[1])); // offset y
-            self.writer.write_bit_double(c.map_or(1.0, |cx| cx.scale)); // scale
-            self.writer.write_bit_double(c.map_or(0.0, |cx| cx.rotation)); // rotation
             // Build DWG flags: 0x01=abs rot, 0x02=text, 0x04=shape
             // (per de-facto DWG convention; OpenDesign spec has these reversed)
             let flags = if let Some(ref cx) = c {

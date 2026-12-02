@@ -62,3 +62,5 @@ front/
 docs/
 /output*/
 /test*/
+# /test*/ also matches the real integration-test directory; keep it tracked.
+!/tests/
