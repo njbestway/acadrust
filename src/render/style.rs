@@ -171,8 +171,11 @@ impl StyleCache {
     }
 }
 
-/// One fitted linetype element. Length is already multiplied by `LTSCALE`
-/// and the entity scale. Positive is a dash, negative a gap, zero a dot.
+/// One fitted linetype element. Length is already multiplied by `LTSCALE`,
+/// the entity scale and the scale of the inserts around the entity. Positive
+/// is a dash, negative a gap, zero a dot. `scale` (the height of a text or
+/// shape mark) leaves the insert scale out: the mark is drawn through the
+/// insert transform, which applies it.
 #[derive(Debug, Clone)]
 pub(crate) struct PatternMark {
     pub length: f64,
@@ -193,6 +196,7 @@ pub(crate) fn pattern_elements(
     frame: &Frame,
     visual: &ResolvedVisualStyle,
     pattern_scale: f64,
+    block_scale: f64,
 ) -> Vec<PatternMark> {
     if !visual.linetypes {
         return Vec::new();
@@ -224,12 +228,15 @@ pub(crate) fn pattern_elements(
         return Vec::new();
     }
     let scale = doc.header.linetype_scale * common.linetype_scale * pattern_scale.abs();
+    // Lengths along and across the curve, which is already in world units:
+    // a block's linetype is generated in block space.
+    let reach = scale * block_scale.abs();
     linetype
         .elements
         .iter()
         .map(|element| {
             let mut mark = PatternMark {
-                length: element.length * scale,
+                length: element.length * reach,
                 text: None,
                 shape_number: None,
                 style_name: std::borrow::Cow::Borrowed("Standard"),
@@ -240,7 +247,7 @@ pub(crate) fn pattern_elements(
                 offset_along: 0.0,
                 offset_perp: 0.0,
             };
-            if let Some(complex) = &element.complex {
+            if let Some(complex) = element.complex.as_ref().filter(|complex| mark_draws(complex)) {
                 mark.style_name = doc
                     .text_styles
                     .iter()
@@ -251,8 +258,8 @@ pub(crate) fn pattern_elements(
                 mark.rotation = complex.rotation;
                 mark.absolute = complex.absolute_rotation;
                 mark.upright = complex.upright;
-                mark.offset_along = complex.offset[0] * scale;
-                mark.offset_perp = complex.offset[1] * scale;
+                mark.offset_along = complex.offset[0] * reach;
+                mark.offset_perp = complex.offset[1] * reach;
                 match &complex.content {
                     crate::tables::LineTypeComplexContent::Text { text } => {
                         mark.text = Some(text.clone());
@@ -265,6 +272,19 @@ pub(crate) fn pattern_elements(
             mark
         })
         .collect()
+}
+
+/// Whether a complex linetype element has anything to draw. Shape 0 is the
+/// header record of a shape file, never a glyph, and an empty text draws
+/// nothing: such an element is a plain dash, gap or dot. Some files store
+/// every plain element of a simple linetype with the shape flag set, shape
+/// 0, no style and scale 0 (the reader keeps the flag, so the linetype
+/// writes back as it was read).
+fn mark_draws(complex: &crate::tables::LineTypeComplexData) -> bool {
+    match &complex.content {
+        crate::tables::LineTypeComplexContent::Shape { shape_number } => *shape_number != 0,
+        crate::tables::LineTypeComplexContent::Text { text } => !text.is_empty(),
+    }
 }
 
 pub(crate) fn layer_is_hidden(doc: &CadDocument, layer_name: &str) -> bool {

@@ -1572,6 +1572,28 @@ pointer). It holds no elevations: the application samples the surface
 appear once the surface is rebuilt, as for the application's own record
 in that session). The alignment lists the profile without an anchor.
 
+`add_surface_profile_with_chain(…, chain, …)` writes the sampled
+station/elevation chain with the profile: the same record with the
+section after the stamp in the design form's layout — `BL 7` (0x47 for a
+range), `BD start, BD end, BD 30, BD offset, BD 0`, `3 x BS 0`, the 10
+criteria bits, then the chain: `BL n` and n fixed-tangent records (the
+design grammar's tangent form, ids `1..n`, each record's `previous`/`next`
+its neighbours, `2RD start, 2RD end` chaining end to start — n points,
+n - 1 records). The application's own records keep this section
+(Assembly-2a's "Centerline EG": 324 records for 325 points) and the writer
+reproduces it bit for bit: written from the chain the decoder reads of
+the application's record, the section from the kind word after the
+138-bit stamp to the entries' last bit equals the recorded one (the
+stamp slot keeps the crate's own 63 zero bits, `BD 2`, 9 bits — the
+application's records vary inside the 138-bit slot). The chain's
+elevations are RECORDED data, not computed ones — of that record's 325
+points only 44 match a fresh `TinSurface.FindElevationAtXY` bit-exact
+(live-verified 2026-11-30, worst delta 2.13e-3 ft) — so a written chain
+round-trips through the reader's `profile_surface_chain` bit-exact. Two
+or more points with increasing stations; the writer refuses chains the
+record's grammar would refuse (a point short of two, non-finite or
+out-of-bounds values, non-ascending stations).
+
 ### Offset profiles
 
 `add_offset_profile(doc, source, offset_alignment, name, slope, layer)`
@@ -4264,6 +4286,51 @@ create — not derivable from the curve, the free haul or the display data
 (three values over a bit-identical curve). The writer emits the create
 path's word; the application rewrites it on its first save.
 
+### 3q'. The free-haul display's derivable pieces
+
+The update-path capture (the rewritten 0x5D28 record, bit-identical curve
+and tail to the original) carries 16 distinct derived display doubles
+(2026-11-30 analysis round, artifacts `2026-11-30T22-5x_res_mh`). Ten of
+them are derivable bit-exactly and ship as named functions in
+`create::mass_haul`:
+
+- `zero_crossing(left, right)` — the station where a segment's volume
+  crosses 0. Bit-exact on all four captured stations (38.593…,
+  598.375…, 907.697…, 1616.947…) under the **2⁻⁴⁰ internal-volume
+  rule**: the application's internal left-endpoint volume is the stored
+  double plus exactly one 2⁻⁴⁰ (`INTERNAL_VOLUME_STEP`; k = +1 is the
+  unique solution on the k·2⁻⁴⁰ grid in k ∈ [−200, 200], on either
+  endpoint). The solve is the natural `f64` form
+  `x1 + (x2 − x1)·y1 / (y1 − y2)`; the stored data alone misses the
+  first crossing by exactly 1 ULP (the capture is provably not the
+  correctly rounded crossing of the stored pair), and exact-rational
+  evaluation misses two — the `f64` order is part of the derivation.
+- `min_line_crossing(left, right, level)` — the station where a segment
+  crosses a horizontal level. Bit-exact on both captured minimum-line
+  stations (1166.031…, 1505.827…; the capture's minimum line sits at the
+  stored curve ordinate of curve point 99, 271308.3549908486) under the
+  natural interpolation — the 2⁻⁴⁰ rule cancels here (endpoints and
+  level carry it together).
+- `free_haul_shifted(value, free_haul)` — a shifted display value: every
+  recorded shift double is the exact `f64` add/sub with BD (all six
+  captured shift doubles, 0 ULP).
+
+The isolated residue (not derivable, not shipped): the two curve-vs-shift
+crossing stations (214.936… in (210, 220) vs (510, 520); 605.953… in
+(600, 610) vs (900, 910)), their two ordinates (23901.09…, −3134.24…) and
+the two +300 shifts of those stations. The application's curve-vs-shift
+pipeline consumes internal volume data that is an independent
+accumulation, not a global 2⁻⁴⁰ offset (which cancels in the volume
+difference): the exhaustive exact-arithmetic scan over all 131×131
+base×shifted segment pairs and shifts {±300, ±600} leaves the captured
+stations 12 and 2081 ULP away, and the falsified-form list (11 families:
+natural-form variants, exact-rational evaluation, display-frame
+roundtrips, f32 intermediates, weighted averages, d-based solves,
+exhaustive pair scans, global and per-point 2⁻⁴⁰ offsets, station
+perturbations, accumulation parameterizations, ordinate evaluation
+orders) closes the interpolation-order escape routes. The create-path
+writer surface is untouched: it still writes polyline #2 empty.
+
 Reference check (Civil 3D 2027, one open/audit/save cycle over a copy of
 Mass Haul-2.dwg with the written line added by the codec, 2026-11-27):
 
@@ -4334,6 +4401,111 @@ of the capture's app-written records — one survey database. Whether it is
 also identical across databases is unproven (the one-context-change
 experiment is the named follow-up); the writer never needs the answer,
 since it carries the block from the drawing's own figure.
+
+The survey-figure tests pin hand-built synthetic streams (the
+vendor-content ruling, PR #852 review 2026-12-01: the app-capture stream
+extracts and traverse constants PR #738 originally shipped cannot
+redistribute in the repository). The synthetic streams follow the record
+grammar above with made-up context blocks and traverse values at the
+capture records' frame shapes; the bit-exact comparison against the
+capture records themselves — the writer reproducing the capture pins
+behind the carried context, the quantizer tracking the records' graphic
+corners — runs against the capture drawings directly, behind the
+`ACADRUST_SVFIG_CAPTURES_DIR` environment variable (the directory holding
+the svfig capture's `state1.dwg` and `captures.dwg`), and is skipped
+without it.
+
+## 3s. Stormwater controls (pond, underground storage, channel)
+
+`add_pond(doc, origin, outline, style, layer)` (and `add_underground_storage`,
+`add_channel` with the same shape) writes a stormwater control
+(`AECC_POND` / `AECC_UNDERGROUNDSTORAGE` / `AECC_CHANNEL`, an entity in
+model space): the placement origin, the closed outline (the first point
+repeated at the end), the identity-frame axes, the style hard pointer
+(null when no `AECC_POND_STYLE` handle is given — the application
+substitutes its default) and the graphic image under the family's schema
+word (`AeccDbPond (AeccStormWaterControl130)`, kind 3 for the area
+controls, 8 for a channel). The name is not in the record (it lives in a
+sibling `AECC_COMPONENT` record — the context writers below), and the
+hydraulic parameters are not persisted anywhere: the application derives
+them.
+
+```text
+head: BL 80, 0, 80, 80, 0, BL 0x10025F04, BL 80, flags (pond 0011,
+  storage/channel 0010),
+class keys (pond: BL 0x0B001081 + 2 values, BL 0x100A9100, BL 0x040A9091;
+  the storage's and channel's own two key groups),
+terminator and pond tail:
+  pond  — the one-byte-form BL 0 terminator (BL byte-code + a zero byte,
+          not the two-bit zero the other bodies end with), three zero
+          words, the constant word 0x54D4D48B, a 26-bit coda (174 bits)
+  storage/channel — BL 0 (two bits)
+references: hard style (null when none), soft 0, hard owner 0
+texts: "AeccImpPond" (the family's own implementor word), "", "", "1.0.0"
+```
+
+The pond's 174-bit tail is the construction gate. The record written
+without it is retained but never constructed, and the adopt-bisection
+across every emittable context subset (seven variants V0–V6: the
+extension dictionary, the identity/basic/outlet/connection component
+records, the drawing-level component-versions and schema-root tables, the
+drainage connector) moved nothing — the application dropped the
+unconstructed record entirely on its own save (artifacts
+`2026-12-01T00-2x_swadopt`). The tail is hex-identical in every
+app-written pond on record (the DE-2026 control, both
+`DE_Regenwassersteuerung_2027` sample ponds, and the fresh-drawing oracle
+`C:\Temp\pond_native.dwg`, md5 `90cbfc57…` — the user's one-pond
+fresh-drawing save, artifacts `2026-12-01T02-5x_pondnat`), a constant
+save-state emittable per the create-form-constant precedent
+(#690/#708/#3766). Written with the tail, the pond constructs as a
+managed `AECC_POND` row — enumerated, no proxy, no zombie, audit clean —
+and survives the application's own managed SaveAs and a fresh reopen at
+every staged composition (the bisection legs V7a tail-only, V7b + the
+four default-pond records, V7c + the style family: all constructed, all
+survived; artifacts `2026-12-01T02-6x_pondv7`). The earlier ✅wL limit on
+the stormwater records — "live adoption needs the model context / the
+construction gate is app-internal with no record-level handle" — rested
+on the V0–V6 variants alone and its premise is disproven: the gate was
+the entity-body save-state tail, not the records and not the style.
+
+Only the per-instance 2-word pair inside the pond's key `0x0B001081`
+varies per app file (a GUID/timestamp-like pair); the writer records the
+DE-2026 pair, as attested a form as any, and the application preserves
+the written form and recomputes only its private pair on save.
+
+The optional staged additions (`stormwater_context`, each independently
+emittable) complete a written pond to the application's own minimal-pond
+form; the bisection showed they are payload, not gate:
+
+- `attach_extension_dictionary` + `add_identity_component` (the record
+  that carries the object's *name*), `add_basic_analysis_parameters`,
+  `add_outlet_details`, `add_connection_component`,
+  `add_drainage_connector`, `set_connection_connector` — the component
+  records, their payloads bit-identical across every recorded instance
+  (the 2027 N-variant drawings and the 2026 control) while names and
+  footprints varied freely;
+- `add_depth_area_volume_table`, `add_volume_geometry_component`,
+  `attach_stage_storage_design_table`, `attach_mesh_data_schema` (+
+  `attach_pond_native_records`) — the four records the application's own
+  fresh-drawing pond carries, captured from it single-instance (the
+  default pond's forms; their contents are app-computed from the drawn
+  contour, so presence is attested, payload-correctness beyond the
+  default pond is not);
+- `attach_component_versions`, `attach_schema_root` — the drawing-level
+  tables;
+- `attach_pond_style` / `attach_pond_style_chain` /
+  `attach_pond_style_families` / `set_pond_style` — the pond style
+  family (handle-templated from the captured 2027 records) and the
+  entity's style pointer.
+
+Limits: the graphic metafile the application writes over a constructed
+pond on its own save is regenerated into a leaner form (kind word 2, no
+schema-text section) that the typed decoder does not yet read — the
+class body stays intact, and the regeneration is the application's
+behavior on its save, not something the writer emits; storage and
+channel carry no tail on record and are written as retained records
+(their construct gates, if any, unobserved); the per-instance key pair
+stays app-private.
 
 ## 4. Reference check
 
@@ -4518,8 +4690,9 @@ taken from the records and checked bit for bit against them.
 | pressure networks: every pipe, elbow, tee, cross and gate valve size of the default catalog (straight and curved pipes), connections | yes (ports: positions, directions, joint sizes, connections; pipe ends and bulge, part positions and rotations) | yes (a new drawing gets the default pressure part list and styles, §3n) | yes (§3n) | not needed | part kinds of other catalogs, the catalog's body solids |
 | gradings: the root group tree | yes (§3o) | yes (the empty form and the empty-membership named group, §3o) | yes (the empty form: opens without a dialog, audit clean, the API reads the record as the grading-group class under its default name, an application save keeps it bit for bit; the named group: this round's adopt leg) | not needed | member gradings (§3o); gradings, mass haul (§6a) |
 | gradings: the minimal entity (the pool-head form) | yes (the skeleton fields, §3p) | yes (the null-reference pool-head form, `add_grading_pool_head`, §3p) | yes (§3p: the 3/3 adopt leg and the 2026-11-30 pool leg, 4/4 managed with the heads kept bit-identical through the adopt-save; the emitted class stream bit-exact against the recorded adopted emission) | not needed (the application rebuilds the record's solution state on adopt) | the solution-state tail (app-owned, rewritten on adopt); non-null references (§3p) |
-| mass haul lines (the create path) | partly (mass haul line and view frame) | yes (§3q) | yes (§3q: managed MassHaulLine, name and style read back, audit 0, save accepted; the app save rewrites only the unnamed head word) | not needed | the view (`AECC_MASS_HAUL_VIEW`) and the update path's 166-vertex display construction (§6a); the line style record |
+| mass haul lines (the create path) | partly (mass haul line and view frame) | yes (§3q) | yes (§3q: managed MassHaulLine, name and style read back, audit 0, save accepted; the app save rewrites only the unnamed head word) | not needed | the view (`AECC_MASS_HAUL_VIEW`) and the update path's full 166-vertex display construction; of its derived doubles, 10/16 ship bit-exactly as named derivations (§3q': zero crossings under the 2⁻⁴⁰ rule, min-line crossings, ±BD shifts) and the curve-vs-shift family (2 stations + 2 ordinates + their +300 shifts) is the isolated, unrecoverable residue; the line style record |
 | survey figures of the straight 2D database form | yes (name, site, traverse, elevations; §3r) | yes (§3r) | the class stream is bit-exact against the capture's records behind the carried context (§3r); the application-side adopt attempt is recorded in the PR (pending host: the application crashed twice around the attempt — the file's open, audit and census-read all answered before the second crash) | not needed | curved and 3D database-route figures (the bulge and the z values are not projected into the record); open figures (unproven head flags); a drawing without its own survey figure (the database context is not inventable) |
+| stormwater controls: pond (constructible, §3s), underground storage and channel (retained records) | yes (§3s) | yes (§3s; the pond with the recorded 174-bit body tail, the context and style writers as staged additions) | the pond constructs host-side as a managed `AECC_POND` row (audit clean) and survives the application's managed SaveAs + reopen at every staged composition — the V7a/V7b/V7c legs (§3s, artifacts `2026-12-01T02-6x_pondv7`); the earlier record-only variants V0–V6 constructed nothing and were dropped by the app save (artifacts `2026-12-01T00-2x_swadopt`) | not needed | the app's regenerated graphic metafile on its own save (a decode-side gap, not a writer gap); storage/channel construct gates (unobserved); payload-correctness of the four default-pond records beyond the default construct; the per-instance key pair (app-private) |
 
 ### 6b. Options per kind
 
@@ -4570,6 +4743,7 @@ Corridors are listed in §3i-a.
 | profiles | fixed parabolas by two points and a radius | yes | yes | §3e (entity by entity) |
 | profiles | fixed and floating circular curves, asymmetric fixed curves; fixed parabolas by an entity's end and a point, floating parabolas by a radius | yes (tangents; parameter words read) | no | the programming interface has no add for circular or asymmetric fixed or floating curves (only free ones by PVI); the other inputs never returned (PE12, PE13) |
 | profiles | from a TIN surface (existing ground), at an offset, over the whole alignment or a station range | yes (definition) | yes | §3e (profiles from a surface) |
+| profiles | from a TIN surface: the sampled station/elevation chain the application records (RECORDED elevations, not computed) | yes (the section bit-exact against the application's record) | yes | §3e (profiles from a surface) |
 | profiles | offset profiles by slope, of tangents and symmetric parabolas, on an offset alignment of one region | yes | yes | §3e (offset profiles) |
 | profiles | offset profiles of circular curves and asymmetric parabolas, over widenings (transitions of length 0 or along the parent) | yes | yes | §3e (offset profiles; OC01 to OC03, OX01) |
 | profiles | static copies of offset profiles | yes | yes | §3e (offset profiles; OS01, OS02) |
@@ -4661,7 +4835,13 @@ tutorial's line forced the wizard to create: Mass Haul-2.dwg recreated,
 fresh line 0x6657, §3q), and the line's create path is written. What is
 left there: the mass haul view (`AECC_MASS_HAUL_VIEW`, whose create form
 needs the graph-layout record and its style class mapped) and the update
-path's derived display data — the 166-vertex free-haul construction, whose
-vertex order, resampling step and smaller paths are unnamed, and whose
-derived stations differ from any interpolation of the stored curve by
-1-2 ULP (2026-11-26).
+path's full 166-vertex free-haul construction (vertex order, resampling
+step and smaller paths unnamed). Of its derived values, 10 of the 16
+distinct doubles are now derivable bit-exactly and ship as named
+functions (the zero crossings under the 2⁻⁴⁰ internal-volume rule, the
+minimum-line crossings, the ±BD shifts — §3q'); the residue is isolated
+to the curve-vs-shift family: those two crossing stations, their two
+ordinates and their +300 shifts consume the application's internal
+volume accumulation, which no interpolation of the stored curve
+reproduces (exhaustive exact-arithmetic scan: 12/2081 ULP away;
+2026-11-30 round).

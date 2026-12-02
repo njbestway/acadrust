@@ -7,7 +7,7 @@
 
 use crate::classes::arch::geometry::{
     decode_profiles, find_straight_wall_fields, native_record_layout, point_is_finite, positive,
-    read_bit_double_at, read_encoded_double, write_bit_doubles_at,
+    read_encoded_double, write_bit_doubles_at,
 };
 use crate::types::{DxfVersion, Vector3};
 use thiserror::Error;
@@ -34,6 +34,24 @@ pub struct StraightWallGeometry {
     pub end: Vector3,
     pub width: f64,
     pub height: f64,
+    /// Where the body lies across the baseline, looking from start to end:
+    /// 0 on the right, 1 on the left. Records written by this crate's edits
+    /// hold -1 with a center-justified preview.
+    pub justification: f64,
+}
+
+impl StraightWallGeometry {
+    /// The body's right and left edges as signed distances from the
+    /// baseline along its left normal. A justification outside 0..=1 (the -1
+    /// of a centered preview) is taken as centered.
+    pub fn body_offsets(&self) -> (f64, f64) {
+        let share = if (0.0..=1.0).contains(&self.justification) {
+            self.justification
+        } else {
+            0.5
+        };
+        ((share - 1.0) * self.width, share * self.width)
+    }
 }
 
 /// Which Arch entity a class name represents.
@@ -110,10 +128,7 @@ impl ArchEntityData {
 
     /// Baseline, thickness, and base height of a straight wall segment.
     pub fn straight_wall_geometry(&self) -> Option<StraightWallGeometry> {
-        if self.kind != ArchKind::Wall
-            || self.dxf_name != "AEC_WALL"
-            || self.dwg_source_version != Some(DxfVersion::AC1032)
-        {
+        if self.kind != ArchKind::Wall || self.dxf_name != "AEC_WALL" {
             return None;
         }
         let raw = self.raw_dwg_data.as_deref()?;
@@ -122,16 +137,19 @@ impl ArchEntityData {
         let start_y = read_encoded_double(raw, fields.start_y)?.0;
         let dir_x = read_encoded_double(raw, fields.dir_x)?.0;
         let dir_y = read_encoded_double(raw, fields.dir_y)?.0;
-        let width = read_bit_double_at(raw, fields.width)?;
-        let length = read_bit_double_at(raw, fields.length)?;
-        let height = read_bit_double_at(raw, fields.height)?;
-        let start = Vector3::new(start_x, start_y, 0.0);
+        // Compact 0/1 doubles take 2 bits; a justification is usually 0 or 1.
+        let width = read_encoded_double(raw, fields.width)?.0;
+        let length = read_encoded_double(raw, fields.length)?.0;
+        let height = read_encoded_double(raw, fields.height)?.0;
+        let justification = read_encoded_double(raw, fields.justification)?.0;
+        let start = Vector3::new(start_x, start_y, fields.origin_z);
         let end = start + Vector3::new(dir_x, dir_y, 0.0) * length;
         Some(StraightWallGeometry {
             start,
             end,
             width,
             height,
+            justification,
         })
     }
 
@@ -203,7 +221,7 @@ impl ArchEntityData {
                 return Err(ArchEditError::Rejected);
             }
         }
-        let Some(wall) = self.straight_wall_geometry() else {
+        let Some(wall) = editable_wall(self) else {
             return translate_plan_frame(self, graphic_data, delta);
         };
         set_wall(
@@ -276,11 +294,23 @@ fn translate_plan_frame(
     })
 }
 
+/// `set_wall` rewrites a center-justified preview, the layout of the -1
+/// justification it was measured on.
+pub(crate) fn editable_wall(data: &ArchEntityData) -> Option<StraightWallGeometry> {
+    data.straight_wall_geometry().filter(|wall| {
+        wall.justification == -1.0 && data.dwg_source_version == Some(DxfVersion::AC1032)
+    })
+}
+
 pub(crate) fn transaction(
     data: &mut ArchEntityData,
     graphic_data: &mut Option<Vec<u8>>,
     edit: impl FnOnce(&mut ArchEntityData, &mut Option<Vec<u8>>) -> Result<(), ArchEditError>,
 ) -> Result<(), ArchEditError> {
+    // Edits rewrite bits in place; they are measured on AC1032 records only.
+    if data.dwg_source_version != Some(DxfVersion::AC1032) {
+        return Err(ArchEditError::UnsupportedLayout);
+    }
     let mut next = data.clone();
     let mut graphics = graphic_data.clone();
     edit(&mut next, &mut graphics)?;
@@ -388,7 +418,7 @@ pub fn set_wall(
     width: f64,
     height: f64,
 ) -> Result<(), ArchEditError> {
-    if data.kind != ArchKind::Wall || data.straight_wall_geometry().is_none() {
+    if data.kind != ArchKind::Wall || editable_wall(data).is_none() {
         return Err(ArchEditError::UnsupportedLayout);
     }
     let Some(current) = data.profiles.first() else {
@@ -404,15 +434,19 @@ pub fn set_wall(
         || !positive(length)
         || !positive(width)
         || !positive(height)
-        || start.z.abs() > 1e-12
-        || end.z.abs() > 1e-12
     {
         return Err(ArchEditError::InvalidValue);
     }
     let Some(fields) = find_straight_wall_fields(data) else {
         return Err(ArchEditError::UnsupportedLayout);
     };
-    let Some(points) = centered_wall_profile(start, end, width) else {
+    // The frame elevation is not rewritten; the baseline stays at it.
+    if (start.z - fields.origin_z).abs() > 1e-9 || (end.z - fields.origin_z).abs() > 1e-9 {
+        return Err(ArchEditError::InvalidValue);
+    }
+    // The preview keeps its own elevation.
+    let flat = |p: Vector3| Vector3::new(p.x, p.y, current[0].z);
+    let Some(points) = centered_wall_profile(flat(start), flat(end), width) else {
         return Err(ArchEditError::InvalidValue);
     };
     let along = edge * (1.0 / length);
@@ -464,22 +498,22 @@ pub fn set_profile_bounds(
     {
         return Err(ArchEditError::InvalidValue);
     }
-    let Some(wall) = data.straight_wall_geometry() else {
+    let Some(wall) = editable_wall(data) else {
         return Err(ArchEditError::UnsupportedLayout);
     };
     let direction = wall.end - wall.start;
     let (mut start, mut end, width) = if direction.x.abs() < 1e-6 {
         let x = (min.x + max.x) * 0.5;
         (
-            Vector3::new(x, min.y, 0.0),
-            Vector3::new(x, max.y, 0.0),
+            Vector3::new(x, min.y, wall.start.z),
+            Vector3::new(x, max.y, wall.start.z),
             max.x - min.x,
         )
     } else if direction.y.abs() < 1e-6 {
         let y = (min.y + max.y) * 0.5;
         (
-            Vector3::new(min.x, y, 0.0),
-            Vector3::new(max.x, y, 0.0),
+            Vector3::new(min.x, y, wall.start.z),
+            Vector3::new(max.x, y, wall.start.z),
             max.y - min.y,
         )
     } else {
@@ -525,7 +559,7 @@ pub fn reshape_rectangle(
     end: Vector3,
     width: f64,
 ) -> Result<(), ArchEditError> {
-    let Some(wall) = data.straight_wall_geometry() else {
+    let Some(wall) = editable_wall(data) else {
         return Err(ArchEditError::UnsupportedLayout);
     };
     let Some(points) = rectangle_profile(start, end, width) else {

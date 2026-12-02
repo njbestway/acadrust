@@ -2,6 +2,59 @@
 
 ### Unreleased
 
+- **Tests: the survey-figure fixtures are hand-built synthetics (the
+  vendor-content ruling)** - The three class-stream fixtures and the
+  three traverse-constant arrays PR #738 shipped — bytes and coordinates
+  extracted from the app-saved svfig captures (`state1.dwg` `0x2647`,
+  `captures.dwg` `0x2643`/`0x2654`) — are replaced with hand-built
+  synthetic streams and made-up traverse values at the same frame
+  shapes (the maintainer's vendor-content ruling, PR #852 review
+  2026-12-01: extracted data cannot redistribute in the repository, the
+  part-catalog precedent). The tests' assertions are unchanged — the
+  writer's bit-exact reproduction of a grammar-conformant record behind
+  the carried context, the BD entry grammar, the BL count word, the
+  frame arithmetic, the reader roundtrips. The bit-exact comparison
+  against the application's own records is preserved as env-gated
+  checks behind `ACADRUST_SVFIG_CAPTURES_DIR` (the capture drawings
+  themselves; skipped without the variable), which pass against the
+  svfig captures: the writer reproduces the TESTFIG1 and LONG-NAME
+  records bit for bit behind the carried context, and CURVED-CAPTURE-1's
+  record reads as the same straight 2D form.
+
+- **Civil: the parcel segment table writer** - `add_segment_table` writes
+  the `AECC_PARCEL_SEGMENT_TABLE` pair the corpus attests: the record
+  opens with the parcel segments' head, schema word and state word 0x27,
+  then carries the recorded body — bit-identical across the five
+  md5-distinct `Labels` drawings, one 2301-bit form for the
+  style-bearing area table and one 2307-bit form for its style-less
+  sibling, selected by the record's own mapped handle stream (style in
+  slot 2 and the sibling in slot 3, or the sibling in slot 4). The pair
+  writes mutual, the recorded lower-handle forward reference included.
+  Survey-5B's one member-row table (state 0x20, a different 2425-bit
+  body, one instance) and the two label families stay unwritten: their
+  bodies are per-record variable (218 distinct bodies across 581
+  `AECC_PARCEL_SEGMENT_LABEL` records; 40 across 80
+  `AECC_GENERAL_SEGMENT_LABEL` records, with the two Grading forms'
+  discriminator unmapped) — a typed writer would have to invent them.
+  The honest stop there is a create-capture runbook: draw one label
+  through the application, save, and diff the written body against the
+  corpus's stored forms.
+
+- **Civil: the segment label and parcel segment table records read** -
+  The corpus's three untyped label-record families —
+  `AECC_PARCEL_SEGMENT_LABEL`, `AECC_GENERAL_SEGMENT_LABEL`, and
+  `AECC_PARCEL_SEGMENT_TABLE` (the "PSL/PST/GSL" of the labeling round's
+  no-writer list) — now decode: all three open with the parcel segments'
+  head and schema word followed by a one-byte state word, and the record's
+  meaning lives in the handle stream (a label stores the entity it labels
+  — lot line, survey figure, or feature line — its own handle, and the
+  drawing's label collector styles; the table stores its table style, the
+  table it pairs with, and its member rows). `segment_label` and
+  `segment_table` decode all 672 corpus records (581 + 80 + 11 across 15
+  files); the classes are typed `CivilKind::Label`. The label class
+  bodies after the state word are unmapped and read past (the table's
+  recorded form is written by the entry above).
+
 - **Civil: the parcel-site containers' elevation-point tables read** - The
   site containers of the parcel drawings record their elevation-point
   table entries in the unmapped "form 15"; it is the parcel-site point
