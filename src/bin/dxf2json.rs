@@ -951,8 +951,9 @@ fn text_to_feature(text: &Text, doc: &CadDocument) -> Value {
 /// Priority:
 /// 1. `color_rgb` (from `\c<BGR>;` true-color code) — highest priority
 /// 2. `color = MTextColor::Index(n)` (from `\C<n>;` ACI code) — look up ACI table
-/// 3. `color = MTextColor::None` (from `\C256;` or `\C0;`) — ByLayer, resolve to
-///    `layer_color` (the layer's own color, independent of the entity color)
+/// 3. `color = MTextColor::ByLayer` (`\C256;`), `MTextColor::ByBlock` (`\C0;`)
+///    or `MTextColor::None` (invalid ACI) — resolve to `layer_color`
+///    (the layer's own color, independent of the entity color)
 /// 4. No color property set — fall back to `entity_color` (the entity-level color)
 fn resolve_mtext_span_color(
     span: &acadrust::entities::mtext_format::MTextSpan,
@@ -983,11 +984,12 @@ fn resolve_mtext_span_color(
                 return layer_color.to_string();
             }
             MTextColor::ByBlock => {
-                // \C256 = ByBlock: resolve to layer color
+                // \C0 = ByBlock: this GIS output resolves it to the layer
+                // color, same as ByLayer (explode maps it to Color::ByBlock).
                 return layer_color.to_string();
             }
             MTextColor::None => {
-                // \C0 or \C256 = ByLayer: resolve to layer color
+                // Invalid ACI (from_index fallback): resolve to layer color
                 return layer_color.to_string();
             }
         }
@@ -998,8 +1000,8 @@ fn resolve_mtext_span_color(
 
 fn mtext_to_features(mtext: &MText, doc: &CadDocument) -> Vec<Value> {
     let color = color_to_rgb_string(mtext.common.color, &mtext.common.layer, doc);
-    // Layer color: used by \C256 / \C0 (ByLayer) inline MText color resets,
-    // which should resolve to the layer's own color, not the entity's color.
+    // Layer color: used by \C256 (ByLayer) / \C0 (ByBlock) inline MText color
+    // resets, which should resolve to the layer's own color, not the entity's color.
     let layer_color = color_to_rgb_string(Color::ByLayer, &mtext.common.layer, doc);
     let wcs = ocs_to_wcs(mtext.normal, mtext.insertion_point);
     let rotation_deg = calc_text_rotation(mtext.rotation, mtext.normal);
