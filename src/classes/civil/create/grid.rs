@@ -48,7 +48,13 @@ pub fn add_dem_grid_surface(doc: &mut CadDocument, props: &SurfaceProperties, pa
         return Err(invalid("the DEM holds no elevations"));
     }
     let dem = definition(TinOperation::DemFile { file_time, stored: Some(DEM_VALUE), options: 0b100 }, vec![path.to_string()], Vec::new());
-    // The command leaves out the nodes its limits exclude.
+    write_grid(doc, props, &[dem], &dem_grid(doc, grid))
+}
+
+/// The grid a DEM surface keeps: the nodes the command's elevation limits
+/// exclude left out, the limits in its build options. A grid kept in the
+/// file beside the drawing is written from this.
+pub fn dem_grid(doc: &CadDocument, grid: &GridSurface) -> GridSurface {
     let limits = super::points::command_elevation_limits(doc, "AeccCreateSurfaceGridFromDEM");
     let columns = grid
         .columns
@@ -61,8 +67,7 @@ pub fn add_dem_grid_surface(doc: &mut CadDocument, props: &SurfaceProperties, pa
             }
         })
         .collect();
-    let grid = GridSurface { stored: [0.0; 3], build_options: limits, columns, ..grid.clone() };
-    write_grid(doc, props, &[dem], &grid)
+    GridSurface { stored: [0.0; 3], build_options: limits, columns, ..grid.clone() }
 }
 
 /// The surface (TIN or grid) at `h` as a TIN.
@@ -491,6 +496,20 @@ mod tests {
         assert_eq!(defs[0].texts, vec!["c:/x/a.asc".to_string()]);
         assert!(matches!(defs[0].operation, TinOperation::DemFile { file_time: 0x01DC_0000_0000_0000, stored: Some(DEM_VALUE), options: 0b100 }));
         assert_eq!(g.to_tin().visible_triangles().count(), 2);
+    }
+
+    #[test]
+    fn less_detail_is_kept() {
+        let mut doc = drawing();
+        let h = add_dem_grid_surface(&mut doc, &props("DEM"), "c:/x/a.asc", 0, &dem()).unwrap();
+        let Some(EntityType::Extended(x)) = doc.get_entity_mut(h) else { panic!() };
+        let ExtendedEntityData::Arch(a) = &mut x.data else { panic!() };
+        assert_eq!(a.surface_less_detail(), Some(false));
+        assert!(a.set_surface_less_detail(true));
+        let back = reread(&doc);
+        let e = arch(&back, h);
+        assert_eq!(e.surface_less_detail(), Some(true));
+        assert_eq!(e.grid_surface().unwrap(), dem());
     }
 
     #[test]
