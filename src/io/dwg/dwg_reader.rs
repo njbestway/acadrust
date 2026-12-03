@@ -1643,6 +1643,8 @@ impl<R: Read + Seek> DwgReader<R> {
         let mut record_stream_read = false;
         let mut decoded_source_records = 0usize;
         let mut skipped_source_records = 0usize;
+        let mut consumed_source_records = 0usize;
+        let mut ignored_source_records = 0usize;
         let objects_started = web_time::Instant::now();
         if !handle_map.is_empty() {
             let objects_buf = match cached_objects {
@@ -1684,6 +1686,8 @@ impl<R: Read + Seek> DwgReader<R> {
                         };
                         decoded_source_records = build_outcome.decoded_records;
                         skipped_source_records = build_outcome.skipped_records;
+                        consumed_source_records = build_outcome.consumed_records;
+                        ignored_source_records = build_outcome.ignored_records;
                         if !failsafe && skipped_source_records != 0 {
                             return Err(DxfError::Parse(build_outcome.diagnostics.iter()
                                 .find(|diagnostic| diagnostic.code != "auxiliary-object-preserved")
@@ -1922,7 +1926,7 @@ impl<R: Read + Seek> DwgReader<R> {
         diagnostics.extend(std::mem::take(&mut self.pending_diagnostics));
         let source_sections =
             usize::from(handles_section_read).saturating_add(usize::from(objects_section_read));
-        let stats = crate::io::read::ReadStats::from_document(
+        let mut stats = crate::io::read::ReadStats::from_document(
             &document,
             SourceFormat::Dwg,
             source_sections,
@@ -1934,6 +1938,8 @@ impl<R: Read + Seek> DwgReader<R> {
             true,
             diagnostics,
         );
+        stats.consumed_source_records = consumed_source_records;
+        stats.ignored_source_records = ignored_source_records;
         Ok(crate::io::read::ReadOutcome::new(document, stats))
     }
 

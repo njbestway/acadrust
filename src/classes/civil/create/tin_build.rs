@@ -179,12 +179,12 @@ impl Mesh {
     /// make are Delaunay.
     fn legalize(&mut self, mut queue: Vec<(usize, usize)>) {
         let mut budget = 100_000;
+        let mut edges = self.edges();
         while let Some((a, b)) = queue.pop() {
             budget -= 1;
             if budget == 0 || self.fixed.contains(&key(a, b)) {
                 continue;
             }
-            let edges = self.edges();
             let (Some(&t), Some(&n)) = (edges.get(&(a, b)), edges.get(&(b, a))) else { continue };
             let Some(&y) = self.triangles[n].iter().find(|v| **v != a && **v != b) else { continue };
             let [p, q, r] = self.triangles[t];
@@ -192,7 +192,21 @@ impl Mesh {
             if !in_circle(v[p], v[q], v[r], v[y]) {
                 continue;
             }
+            let before = [self.triangles[t], self.triangles[n]];
             if let Some((x, y)) = self.flip(&edges, a, b) {
+                // A flip changes only these two triangles: move their six
+                // directed edges instead of rebuilding the map (#885).
+                for tri in before {
+                    for k in 0..3 {
+                        edges.remove(&(tri[k], tri[(k + 1) % 3]));
+                    }
+                }
+                for tri in [t, n] {
+                    let c = self.triangles[tri];
+                    for k in 0..3 {
+                        edges.insert((c[k], c[(k + 1) % 3]), tri);
+                    }
+                }
                 queue.extend([(x, a), (a, y), (y, b), (b, x)]);
             }
         }
@@ -209,19 +223,29 @@ impl Mesh {
         if used.iter().any(|m| *m != a && *m != b && on_segment(self.vertices[a], self.vertices[b], self.vertices[*m])) {
             return;
         }
+        let (pa, pb) = (self.vertices[a], self.vertices[b]);
+        let mut edges = self.edges();
+        // An existing fixed edge cannot be flipped, so reject before changing the mesh.
+        if self.fixed.iter().any(|&(u, v)| {
+            (edges.contains_key(&(u, v)) || edges.contains_key(&(v, u)))
+                && crosses(pa, pb, self.vertices[u], self.vertices[v])
+        }) {
+            return;
+        }
         let mut made = Vec::new();
         for _ in 0..10_000 {
-            let edges = self.edges();
             if edges.contains_key(&(a, b)) || edges.contains_key(&(b, a)) {
                 self.fixed.insert(key(a, b));
                 self.legalize(made);
                 return;
             }
-            let (pa, pb) = (self.vertices[a], self.vertices[b]);
             let crossing: Vec<(usize, usize)> = edges.keys().filter(|(u, v)| u < v && crosses(pa, pb, self.vertices[*u], self.vertices[*v])).copied().collect();
             let flipped = crossing.iter().find_map(|(u, v)| if self.fixed.contains(&key(*u, *v)) { None } else { self.flip(&edges, *u, *v) });
             match flipped {
-                Some(e) => made.push(e),
+                Some(e) => {
+                    made.push(e);
+                    edges = self.edges();
+                }
                 // Only fixed or unflippable edges cross: the line is not forced.
                 None => return,
             }
@@ -264,7 +288,10 @@ impl Mesh {
                         let t = orient(c, d, at) / (orient(c, d, at) - orient(c, d, b));
                         (t, Vector3::new(at.x + (b.x - at.x) * t, at.y + (b.y - at.y) * t, 0.0))
                     })
-                }).min_by(|x, y| x.0.total_cmp(&y.0));
+                })
+                // A positive t may still round back to the current plan position.
+                .filter(|(_, p)| p.x != at.x || p.y != at.y)
+                .min_by(|x, y| x.0.total_cmp(&y.0));
                 match next {
                     Some((_, p)) => at = p,
                     None if !same_plan(at, b) && (k + 1 < n || !closed) => at = b,
@@ -527,13 +554,30 @@ pub(super) fn build(definitions: &[TinDefinition]) -> Option<(Triangulation, Vec
     // (the same Delaunay triangulation the insertions below make, without
     // their per-point scans of the whole mesh).
     let mut seen = HashSet::new();
-    let seed: &[Vector3] = match definitions.first().map(|d| &d.operation) {
-        Some(TinOperation::AddPoints(p)) if p.iter().all(|q| seen.insert((q.x.to_bits(), q.y.to_bits()))) => p,
-        _ => &[],
+    let seed: Vec<Vector3> = match definitions.first().map(|d| &d.operation) {
+        Some(TinOperation::AddPoints(p)) if p.iter().all(|q| seen.insert((q.x.to_bits(), q.y.to_bits()))) => p.clone(),
+        // Drawing points, as their insertions one by one give them: a
+        // point at a position in plan already taken gives that vertex its
+        // elevation.
+        Some(TinOperation::DrawingObjects { object_type: 0, points, .. }) => {
+            let mut at: HashMap<(u64, u64), usize> = HashMap::new();
+            let mut seed: Vec<Vector3> = Vec::new();
+            for q in points {
+                match at.entry((q.x.to_bits(), q.y.to_bits())) {
+                    std::collections::hash_map::Entry::Occupied(e) => seed[*e.get()].z = q.z,
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        e.insert(seed.len());
+                        seed.push(*q);
+                    }
+                }
+            }
+            seed
+        }
+        _ => Vec::new(),
     };
     // The corners 100 outside the extents; the lower two at the lowest
     // elevation, the upper two at the highest.
-    let start = triangulate_in(&all, seed);
+    let start = triangulate_in(&all, &seed);
     let (low, high) = all.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), p| (l.min(p.z), h.max(p.z)));
     let mut vertices = start.vertices;
     for (k, c) in vertices[..4].iter_mut().enumerate() {
@@ -557,4 +601,67 @@ pub(super) fn build(definitions: &[TinDefinition]) -> Option<(Triangulation, Vec
     let triangles: Vec<[usize; 3]> = mesh.triangles.iter().map(|t| t.map(|v| index[v])).collect();
     let hidden = mesh.triangles.iter().zip(&mesh.hidden).map(|(t, h)| *h || t.iter().any(|v| *v < 4)).collect();
     (vertices.len() >= 7).then_some((Triangulation { vertices, triangles }, hidden))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn breakline_crossing_a_fixed_edge_keeps_the_existing_mesh() {
+        let triangles = vec![[0, 1, 2], [1, 3, 2], [1, 4, 3]];
+        let fixed = HashSet::from([(1, 3)]);
+        let hidden = vec![false, true, false];
+        for (a, b) in [(0, 4), (4, 0)] {
+            let mut mesh = Mesh {
+                vertices: vec![
+                    Vector3::new(0.0, 0.0, 0.0),
+                    Vector3::new(1.0, -1.0, 0.0),
+                    Vector3::new(1.0, 1.0, 1.0),
+                    Vector3::new(2.0, 0.5, 0.0),
+                    Vector3::new(3.0, 0.0, 0.0),
+                ],
+                triangles: triangles.clone(),
+                hidden: hidden.clone(),
+                fixed: fixed.clone(),
+                clip: None,
+            };
+
+            mesh.force(a, b);
+
+            assert_eq!(mesh.triangles, triangles);
+            assert_eq!(mesh.hidden, hidden);
+            assert_eq!(mesh.fixed, fixed);
+        }
+    }
+
+    #[test]
+    fn drape_advances_past_a_crossing_that_rounds_to_its_start() {
+        let offset = 1.0e9_f64;
+        let start = Vector3::new(offset, offset, 0.0);
+        let end = Vector3::new(offset + 1000.0, offset, 0.0);
+        let lower = Vector3::new(offset - 1.0, offset - 1.0, 0.0);
+        let upper = Vector3::new(
+            f64::from_bits((offset + 1.0).to_bits() + 1),
+            offset + 1.0,
+            0.0,
+        );
+        let mut mesh = Mesh {
+            vertices: vec![
+                lower,
+                upper,
+                Vector3::new(offset - 100.0, offset, 0.0),
+                Vector3::new(offset + 2000.0, offset, 0.0),
+            ],
+            triangles: vec![[0, 1, 2], [1, 0, 3]],
+            hidden: vec![false; 2],
+            fixed: HashSet::new(),
+            clip: None,
+        };
+
+        mesh.drape(&[start, end], false);
+
+        assert!(mesh.vertex_at(start).is_some());
+        assert!(mesh.vertex_at(end).is_some());
+    }
 }

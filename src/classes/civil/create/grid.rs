@@ -13,9 +13,6 @@ use crate::CadDocument;
 
 /// The value the DEM definition of "Create Surface from DEM" keeps.
 const DEM_VALUE: u64 = 0x481D_6F28_2FBB_9316;
-/// The build options "Create Surface from DEM" gives its grid: elevations
-/// below -1000 left out (the file's nodes there are not stored).
-pub const DEM_LIMITS: ElevationLimits = ElevationLimits { flags: ElevationLimits::EXCLUDE_MINIMUM, minimum: -1000.0, maximum: 0.0 };
 
 fn definition(operation: TinOperation, texts: Vec<String>, sources: Vec<u64>) -> TinDefinition {
     TinDefinition { operation, id: [0; 16], texts, sources }
@@ -43,26 +40,28 @@ pub fn add_empty_grid_surface(doc: &mut CadDocument, props: &SurfaceProperties, 
 
 /// Adds a grid surface read from a DEM file, as the application's "Create
 /// Surface from DEM" writes it: `grid` holds the file's nodes (first
-/// column and row 0; the nodes [`DEM_LIMITS`] leave out are dropped),
-/// `path` the file, `file_time` its date (a FILETIME).
+/// column and row 0), `path` the file, `file_time` its date (a FILETIME).
+/// The grid takes the command settings' build options on elevations and
+/// the nodes they leave out are dropped.
 pub fn add_dem_grid_surface(doc: &mut CadDocument, props: &SurfaceProperties, path: &str, file_time: u64, grid: &GridSurface) -> Result<Handle, DxfError> {
     if grid.columns.is_empty() || grid.elevation_range().is_none() {
         return Err(invalid("the DEM holds no elevations"));
     }
     let dem = definition(TinOperation::DemFile { file_time, stored: Some(DEM_VALUE), options: 0b100 }, vec![path.to_string()], Vec::new());
     // The command leaves out the nodes its limits exclude.
+    let limits = super::points::command_elevation_limits(doc, "AeccCreateSurfaceGridFromDEM");
     let columns = grid
         .columns
         .iter()
         .map(|c| {
-            let nodes: Vec<Option<f64>> = c.nodes.iter().map(|z| z.filter(|z| !DEM_LIMITS.excludes(*z))).collect();
+            let nodes: Vec<Option<f64>> = c.nodes.iter().map(|z| z.filter(|z| !limits.excludes(*z))).collect();
             match (nodes.iter().position(Option::is_some), nodes.iter().rposition(Option::is_some)) {
                 (Some(a), Some(b)) => GridColumn { first_row: c.first_row + a as i32, nodes: nodes[a..=b].to_vec() },
                 _ => GridColumn { first_row: 0, nodes: Vec::new() },
             }
         })
         .collect();
-    let grid = GridSurface { stored: [0.0; 3], build_options: DEM_LIMITS, columns, ..grid.clone() };
+    let grid = GridSurface { stored: [0.0; 3], build_options: limits, columns, ..grid.clone() };
     write_grid(doc, props, &[dem], &grid)
 }
 
@@ -288,10 +287,13 @@ fn write_grid(doc: &mut CadDocument, props: &SurfaceProperties, definitions: &[T
     let mut refs = vec![soft_pointer(0), Ref(crate::io::dwg::dwg_reference_type::DwgReferenceType::HardOwnership, 0)];
     refs.extend(definitions.iter().flat_map(|d| d.sources.iter().map(|h| hard_pointer(*h))));
     refs.extend([hard_pointer(0), hard_pointer(style)]);
+    let seed = common.handle.value();
+    // A million nodes or more go to the file beside the drawing, which the
+    // record names by its handle.
+    let in_file = grid.columns.iter().map(|c| c.nodes.len()).sum::<usize>() >= super::super::grid::FILE_NODES;
     let mut strings = vec![String::new(), String::new()];
     strings.extend(definitions.iter().flat_map(|d| d.texts.iter().cloned()));
-    strings.extend([props.name.clone(), props.description.clone(), String::new()]);
-    let seed = common.handle.value();
+    strings.extend([props.name.clone(), props.description.clone(), if in_file { format!("_{seed:x}.grs") } else { String::new() }]);
     put_entity(
         doc,
         "AECC_GRID_SURFACE",
@@ -339,6 +341,11 @@ fn write_grid(doc: &mut CadDocument, props: &SurfaceProperties, definitions: &[T
             w.write_bit(false);
             for v in [grid.origin.x, grid.origin.y, grid.spacing.x, grid.spacing.y, grid.orientation] {
                 w.write_bit_double(v);
+            }
+            if in_file {
+                w.write_bit(false);
+                w.write_bit_short(VERSION);
+                return;
             }
             w.write_bit_long(29);
             w.write_bit_long(37);
@@ -457,7 +464,7 @@ mod tests {
                 GridColumn { first_row: 0, nodes: vec![Some(3.0)] },
             ],
             stored: [0.0; 3],
-            build_options: DEM_LIMITS,
+            build_options: ElevationLimits::default(),
         }
     }
 

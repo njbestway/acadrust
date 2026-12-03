@@ -58,11 +58,13 @@ const CLASSES: &[Class] = &[
     Class { dxf: "AECC_PARCEL_STYLE", cpp: "AeccDbParcelStyle", module: "AeccLand130", proxy_flags: 0x81, entity: false },
     Class { dxf: "AECC_FEATURELINE_STYLE", cpp: "AeccDbFeatureLineStyle", module: "AeccLand130", proxy_flags: 0x81, entity: false },
     Class { dxf: "AECC_FEATURE_LINE", cpp: "AeccDbFeatureLine", module: "AeccLand130", proxy_flags: 0x37d, entity: true },
+    Class { dxf: "AECC_GENERAL_SEGMENT_LABEL", cpp: "AeccDbGeneralLabel", module: "AeccLand130|Product Desc: Autodesk Civil 3D |Company: Autodesk,Inc. |WEB Address: www.autodesk.com", proxy_flags: 0x37d, entity: true },
     Class { dxf: "AECC_PARCEL", cpp: "AeccDbFace", module: "AeccLand130", proxy_flags: 0x37d, entity: true },
     Class { dxf: "AECC_SVFIGURE_STYLE", cpp: "AeccDbSvFigureStyle", module: "AeccSurvey130", proxy_flags: 0x81, entity: false },
     Class { dxf: "AECC_SVFIGURE", cpp: "AeccDbSvFigure", module: "AeccSurvey130", proxy_flags: 0x37d, entity: true },
     Class { dxf: "AECC_PARCEL_SEGMENT", cpp: "AeccDbLotLine", module: "AeccLand130", proxy_flags: 0x37d, entity: true },
     Class { dxf: "AECC_PARCEL_SEGMENT_TABLE", cpp: "AeccDbParcelSegmentTable", module: "AeccLand130", proxy_flags: 0x37d, entity: true },
+    Class { dxf: "AECC_PARCEL_SEGMENT_LABEL", cpp: "AeccDbParcelSegmentLabel", module: "AeccLand130", proxy_flags: 0x37d, entity: true },
     Class { dxf: "AECC_SURFACE_STYLE", cpp: "AeccDbSurfaceStyle", module: "AeccLand130", proxy_flags: 0x81, entity: false },
     Class { dxf: "AECC_TIN_SURFACE", cpp: "AeccDbSurfaceTin", module: "AeccLand130", proxy_flags: 0x37d, entity: true },
     Class { dxf: "AECC_GRID_SURFACE", cpp: "AeccDbSurfaceGrid", module: "AeccLand130", proxy_flags: 0x37d, entity: true },
@@ -170,6 +172,7 @@ const CLASSES: &[Class] = &[
     Class { dxf: "AECC_UNDERGROUNDSTORAGE", cpp: "AeccDbUndergroundStorage", module: "AeccStormWaterControl130|Product Desc: Autodesk Civil 3D |Company: Autodesk,Inc. |WEB Address: www.autodesk.com", proxy_flags: 0x37d, entity: true },
     Class { dxf: "AECC_CHANNEL", cpp: "AeccDbChannel", module: "AeccDrainageChannel130|Product Desc: Autodesk Civil 3D |Company: Autodesk,Inc. |WEB Address: www.autodesk.com", proxy_flags: 0x37d, entity: true },
     Class { dxf: "AECC_GRADING_GROUP", cpp: "AeccDbGradingGroup", module: "AeccLand130", proxy_flags: 0x81, entity: false },
+    Class { dxf: "AECC_GRADING_CRITERIA_SET", cpp: "AeccDbGradingCriteriaSet", module: "AeccLand130|Product Desc: Autodesk Civil 3D |Company: Autodesk,Inc. |WEB Address: www.autodesk.com", proxy_flags: 0x81, entity: false },
     Class { dxf: "AECC_GRADING", cpp: "AeccDbGrading", module: "AeccLand130|Product Desc: Autodesk Civil 3D |Company: Autodesk,Inc. |WEB Address: www.autodesk.com", proxy_flags: 0x37d, entity: true },
     // The stormwater model context's classes, recorded from the application's
     // own class table (see the context readers in `stormwater.rs`).

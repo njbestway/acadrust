@@ -2,6 +2,73 @@
 
 ### Unreleased
 
+- **Civil: the surface profile's offset-sampled chain reads (kind 5)** -
+  The #808 reader's follow-up form: the 104 refusing `AECC_PROFILE`
+  records keep 10 kind-5 offset-sampled surface profiles ("EG - Surface -
+  -25.000 (4)", one per Profile-N tutorial drawing) whose chains now
+  decode. The kind-5 section shares the kind-7 grammar (class keys,
+  138-bit stamp, `BL 5`, `5 x BD` — the fourth the offset, -25 —,
+  `3 x BS`, 10 bits, `BL n`), but the record samples its surface in
+  pieces: where resampling breaks the walk the next fixed-tangent record
+  restarts at the same station with a new elevation (Profile-6C's record:
+  137 records, 13 joints, elevation steps 6.4e-5 to 0.49 ft; twelve
+  joints break the entity link words, one stays linked, so the form keys
+  on the kind word, not the links). `profile::surface_chain` reads both
+  kinds — the chain is every recorded coordinate in order, the landings
+  included (151 points) — and stays `None` on falling stations or joints
+  that move along the station axis. `add_surface_profile_with_chain`
+  writes the form (equal stations are the joints; kind 7 without them)
+  and a decoded record round-trips: the re-emitted section is the
+  recorded record's bits field for field, save the two link words at the
+  one sub-tolerance joint the application keeps linked (named in the
+  capture test). The kind-7 path is bit-identical: the corpus census
+  moves 343 records / 107 chains / 132 design / 104 refusals to
+  343 / 117 / 132 / 94.
+
+- **Civil: the parcel segment label's attached create form writes** -
+  `add_parcel_segment_label` writes the auto-label record
+  (`AECC_PARCEL_SEGMENT_LABEL`) the application's "Add Labels" command
+  hangs on lot lines. The field map came out of running the general
+  segment label's map against the corpus's 581 parcel segment labels:
+  the family head and state word are shared, and every field from the
+  ratio on sits at exactly +81 bits against the general label's offsets
+  (the field spacings are identical: ratio → 254 bits → BD 0.025 → 66 →
+  BD 0.05 → 66 → next field). All 546 attached records of the three
+  auto-label drawings decode: the ratio is a raw BD whose fraction is
+  the lot-line midpoint (0.5 to within f64 rounding — bit-exact 0.5 on
+  the low indexes — and whose integer part is the 0-based lot-line
+  segment index), the 0.025/0.05
+  constants sit at the shifted positions, and two per-record anchor-point
+  BDs follow (the general label's station slot is the label's X here).
+  The three constant windows are bit-identical across all 546 records,
+  and rebuilding a record from its decoded fields reproduces 129 of 129
+  zero-anchor records bit-exactly — that zero-anchor form (state word
+  0x64, 127-bit zeroed anchor run) is the create form written here, an
+  observed application output. The 127-bit anchor run itself is unnamed
+  (103 distinct values over Assembly-1b's 182 records; the application
+  zeroes it on 129), the state word's low bit (0x65, 26 records) is
+  unnamed, and Survey-5B's 35 placed/moved labels (states 0x20-0x2F,
+  variable-length bodies, no 0.025/0.05 constants) do not fit the map
+  and are not written.
+
+- **Civil: the feature-style root records read and write** - The
+  `AECC_FEATURE_STYLE` class's style/name-holding form — the drawing's
+  feature-line style collection, the container-unknowns inventory's U-3
+  (one record per drawing; the recorded 111 were the child-carrying
+  subset, the 50 zero-child ones walked as the satellites' empty form
+  there) — now decodes and writes: the record opens `BS 0x04BE, BL 30`
+  (the inventory's recorded `BL 240, BL 0xA2E000C8` opener was the 40-bit
+  record header read a class word too early), lists its children as
+  0x80000000-flagged collection keys, and carries the container's EMPTY
+  body (no table points, no elements, an empty graph) plus the fixed
+  134-bit closing; the children's handles sit in the reference stream
+  and their GUIDs (32 hex digits each) in the text stream.
+  `feature_style_root` decodes all 161 corpus roots (44 to 3597 bytes,
+  413 children, one root per drawing, every child owner-linked), the
+  forms refuse each other (the site containers keep reading through the
+  shipped topology unchanged, all 548), and `write_feature_style_root`
+  re-encodes a root's main stream bit for bit.
+
 - **Tests: the survey-figure fixtures are hand-built synthetics (the
   vendor-content ruling)** - The three class-stream fixtures and the
   three traverse-constant arrays PR #738 shipped — bytes and coordinates
@@ -55,6 +122,58 @@
   point or link geometry at all (`BL 0, BL 0`), matching the live
   getter's empty collection. Pinned by a corpus gate over the nine
   carriers: 2,596 full-chain surface records, 893 empty corridor records.
+
+- **Civil: the grading criteria set's carrier is written** -
+  The 2026-12-01 property sweep named the writer gap on the #812
+  grading-group adopt artifact: our written file stores no
+  `AECC_GRADING_CRITERIA_SET` record, so the reference application
+  fabricates its standard `'Standard Set'` criteria set in memory on
+  open, dates it with the NEW session's open time (a fresh reopen read
+  `DateCreated` 21 s before the read), and stores that fabricated date
+  when it saves — while the application-saved and application-native
+  files store fixed dates. `add_grading_criteria_set` writes the
+  application's recorded form: the collection wrapper and set record
+  (380 and 370 main bits), whose streams are bit-identical between the
+  app-saved carrier and the application-native control except the head
+  name tags and the two 56-bit date/author carrier slots; the slots
+  carry the time of writing (milliseconds since the Unix epoch,
+  big-endian — the application reads the stored slot verbatim on
+  reopen), the author strings stay empty (the application rewrites the
+  carrier's date and the authors on its own saves), and the handle
+  streams follow the recorded form. The named-group writer flow does
+  not emit the records: they sit behind `add_grading_criteria_set`
+  alone — the caller's opt-in — so existing callers' output does not
+  change until the application-side reopen leg confirms. Tests pin the
+  written bits (the constant body bit-exact against the recorded form,
+  the slots checked as a fresh write time); the app-saved-vs-written
+  comparison at the carrier offsets resolves outside the slots; the
+  application-side reopen leg is pending host.
+- **Civil: the general segment label writer (the attached form)** -
+  `add_general_segment_label` writes `AECC_GENERAL_SEGMENT_LABEL`
+  (`AeccDbGeneralLabel`) attached to a feature line from typed fields,
+  closing the write side of the #841 label-reader family for the form
+  the 2026-12-01 six-state capture maps: after the shared head, schema
+  word and state word 0x20, the attached body carries the carried
+  scaffold runs, the ratio word (0-based segment index + fraction of
+  the segment's length), the revision and placement bytes (0x2, 0x05),
+  two carried anchor doubles, and the distance word — the station,
+  derived from the target's decoded edge geometry as the sum of the
+  prior segments plus the fraction times this segment's length (the
+  capture's labels verify to the digits: 0.18197... x 100.0 =
+  18.197...; 0.48413... x 75.0 + 250.0 = 286.30988...). The capture's
+  four attached records re-encode bit for bit through the writer (class
+  body and text stream; the distance re-derived from the target's
+  geometry), env-gated behind `ACADRUST_GSL_CAPTURES_DIR` — no captured
+  byte ships in the tree (the vendor-content ruling): the scaffold runs
+  and anchor doubles are carried inputs (the `ClassRun` rule), and the
+  reader (`general_segment_body`) decodes the attached form and
+  classifies the dragged-off/reversed records by their resync-proved
+  inserted widths (104, 146 bits). Refused, named: the inserted forms,
+  the corpus's other 961-bit body (the census sweep behind
+  `ACADRUST_CIVIL_TUTORIALS_DIR` reads all 78 mounted Survey/Grading
+  records as unmapped against the capture's form), and survey-figure
+  targets (the application's figure segment enumeration is unmapped).
+  The live adopt leg is pending-host this round.
 
 - **Civil: the segment label and parcel segment table records read** -
   The corpus's three untyped label-record families —
