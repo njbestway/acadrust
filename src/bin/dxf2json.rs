@@ -75,6 +75,11 @@ const SMALLEST_ANGLE: f64 = 6.0 * std::f64::consts::PI / 180.0;
 //  Public API (shared with dxf2json-server via #[path])
 // ═══════════════════════════════════════════════════════════════
 
+/// An exploded block member paired with the resolved colour of its owning
+/// INSERT. Span-level ByBlock needs this context: it must take the INSERT's
+/// colour, not the layer's. Top-level entities carry None.
+type ExplodedMember = (std::sync::Arc<EntityType>, Option<Color>);
+
 /// Convert a CadDocument into a list of (layer_name, FeatureCollection JSON) pairs.
 pub fn convert_document(
     doc: &CadDocument,
@@ -83,7 +88,7 @@ pub fn convert_document(
 ) -> Vec<(String, Value)> {
     // 1. Explode Insert entities (model space only)
     let ms_handle = doc.header.model_space_block_handle;
-    let mut exploded_by_layer: HashMap<String, Vec<std::sync::Arc<EntityType>>> = HashMap::new();
+    let mut exploded_by_layer: HashMap<String, Vec<ExplodedMember>> = HashMap::new();
     let mut block_cache: HashMap<String, Vec<std::sync::Arc<EntityType>>> = HashMap::new();
     for entity in doc
         .entities()
@@ -99,7 +104,10 @@ pub fn convert_document(
             }
             for sub_entity in exploded {
                 let layer = sub_entity.common().layer.clone();
-                exploded_by_layer.entry(layer).or_default().push(sub_entity);
+                exploded_by_layer
+                    .entry(layer)
+                    .or_default()
+                    .push((sub_entity, Some(insert_color)));
             }
             for attrib in &ins.attributes {
                 let mut a = attrib.clone();
@@ -110,7 +118,10 @@ pub fn convert_document(
                 exploded_by_layer
                     .entry(layer)
                     .or_default()
-                    .push(std::sync::Arc::new(EntityType::AttributeEntity(a)));
+                    .push((
+                        std::sync::Arc::new(EntityType::AttributeEntity(a)),
+                        Some(insert_color),
+                    ));
             }
         }
     }
@@ -343,7 +354,7 @@ fn process_file(input_file: &str, cli: &Cli) -> acadrust::Result<()> {
     // 2. 展开所有 Insert（块引用）——仅模型空间的 Insert
     let t1 = Instant::now();
     let ms_handle = doc.header.model_space_block_handle;
-    let mut exploded_by_layer: std::collections::HashMap<String, Vec<std::sync::Arc<EntityType>>> =
+    let mut exploded_by_layer: std::collections::HashMap<String, Vec<ExplodedMember>> =
         std::collections::HashMap::new();
     let mut block_cache: HashMap<String, Vec<std::sync::Arc<EntityType>>> = HashMap::new();
     let mut insert_count = 0u32;
@@ -371,7 +382,10 @@ fn process_file(input_file: &str, cli: &Cli) -> acadrust::Result<()> {
             let ti = Instant::now();
             for sub_entity in exploded {
                 let layer = sub_entity.common().layer.clone();
-                exploded_by_layer.entry(layer).or_default().push(sub_entity);
+                exploded_by_layer
+                    .entry(layer)
+                    .or_default()
+                    .push((sub_entity, Some(insert_color)));
             }
             t_insert_total += ti.elapsed();
             for attrib in &ins.attributes {
@@ -383,7 +397,10 @@ fn process_file(input_file: &str, cli: &Cli) -> acadrust::Result<()> {
                 exploded_by_layer
                     .entry(layer)
                     .or_default()
-                    .push(std::sync::Arc::new(EntityType::AttributeEntity(a)));
+                    .push((
+                        std::sync::Arc::new(EntityType::AttributeEntity(a)),
+                        Some(insert_color),
+                    ));
             }
         }
     }
@@ -512,7 +529,7 @@ fn process_file(input_file: &str, cli: &Cli) -> acadrust::Result<()> {
 fn collect_layer_features(
     doc: &CadDocument,
     layer_name: &str,
-    exploded_by_layer: &std::collections::HashMap<String, Vec<std::sync::Arc<EntityType>>>,
+    exploded_by_layer: &std::collections::HashMap<String, Vec<ExplodedMember>>,
 ) -> Vec<Value> {
     if layer_name == "定位基准线" {
         return collect_positioning_baseline_features(doc, layer_name, exploded_by_layer);
@@ -530,14 +547,14 @@ fn collect_layer_features(
         ) {
             continue;
         }
-        if let Some(fs) = entity_to_features(entity, doc) {
+        if let Some(fs) = entity_to_features(entity, doc, None) {
             features.extend(fs);
         }
     }
 
     if let Some(exploded) = exploded_by_layer.get(layer_name) {
-        for entity in exploded {
-            if let Some(fs) = entity_to_features(entity, doc) {
+        for (entity, insert_color) in exploded {
+            if let Some(fs) = entity_to_features(entity, doc, *insert_color) {
                 features.extend(fs);
             }
         }
@@ -546,14 +563,18 @@ fn collect_layer_features(
     features
 }
 
-fn entity_to_features(entity: &EntityType, doc: &CadDocument) -> Option<Vec<Value>> {
+fn entity_to_features(
+    entity: &EntityType,
+    doc: &CadDocument,
+    insert_color: Option<Color>,
+) -> Option<Vec<Value>> {
     let features = match entity {
         EntityType::Line(e) => vec![line_to_feature(e, doc)],
         EntityType::Point(e) => vec![point_to_feature(e, doc)],
         EntityType::Circle(e) => vec![circle_to_feature(e, doc)],
         EntityType::Arc(e) => vec![arc_to_feature(e, doc)],
         EntityType::Text(e) => vec![text_to_feature(e, doc)],
-        EntityType::MText(e) => mtext_to_features(e, doc),
+        EntityType::MText(e) => mtext_to_features(e, doc, insert_color),
         EntityType::AttributeEntity(e) => vec![attrib_to_feature(e, doc)],
         EntityType::LwPolyline(e) => lwpolyline_to_features(e, doc),
         EntityType::Polyline(e) => vec![polyline3d_to_feature(e, doc)],
@@ -951,14 +972,17 @@ fn text_to_feature(text: &Text, doc: &CadDocument) -> Value {
 /// Priority:
 /// 1. `color_rgb` (from `\c<BGR>;` true-color code) — highest priority
 /// 2. `color = MTextColor::Index(n)` (from `\C<n>;` ACI code) — look up ACI table
-/// 3. `color = MTextColor::ByLayer` (`\C256;`), `MTextColor::ByBlock` (`\C0;`)
-///    or `MTextColor::None` (invalid ACI) — resolve to `layer_color`
-///    (the layer's own color, independent of the entity color)
-/// 4. No color property set — fall back to `entity_color` (the entity-level color)
+/// 3. `color = MTextColor::ByLayer` (`\C256;`) or `MTextColor::None`
+///    (invalid ACI) — resolve to `layer_color` (the layer's own color,
+///    independent of the entity color)
+/// 4. `color = MTextColor::ByBlock` (`\C0;`) — resolve to `byblock_color`
+///    (the owning INSERT's resolved color; ACI 7 white for a top-level MTEXT)
+/// 5. No color property set — fall back to `entity_color` (the entity-level color)
 fn resolve_mtext_span_color(
     span: &acadrust::entities::mtext_format::MTextSpan,
     entity_color: &str,
     layer_color: &str,
+    byblock_color: &str,
 ) -> String {
     // True-color RGB override (from \c<BGR>;)
     if let Some((r, g, b)) = span.properties.color_rgb {
@@ -984,9 +1008,9 @@ fn resolve_mtext_span_color(
                 return layer_color.to_string();
             }
             MTextColor::ByBlock => {
-                // \C0 = ByBlock: this GIS output resolves it to the layer
-                // color, same as ByLayer (explode maps it to Color::ByBlock).
-                return layer_color.to_string();
+                // \C0 = ByBlock: take the owning INSERT's resolved colour
+                // (ACI 7 white for a top-level MTEXT), per AutoCAD semantics.
+                return byblock_color.to_string();
             }
             MTextColor::None => {
                 // Invalid ACI (from_index fallback): resolve to layer color
@@ -998,11 +1022,22 @@ fn resolve_mtext_span_color(
     entity_color.to_string()
 }
 
-fn mtext_to_features(mtext: &MText, doc: &CadDocument) -> Vec<Value> {
+fn mtext_to_features(
+    mtext: &MText,
+    doc: &CadDocument,
+    insert_color: Option<Color>,
+) -> Vec<Value> {
     let color = color_to_rgb_string(mtext.common.color, &mtext.common.layer, doc);
-    // Layer color: used by \C256 (ByLayer) / \C0 (ByBlock) inline MText color
-    // resets, which should resolve to the layer's own color, not the entity's color.
+    // Layer color: used by \C256 (ByLayer) inline MText color resets, which
+    // resolve to the layer's own color, not the entity's color.
     let layer_color = color_to_rgb_string(Color::ByLayer, &mtext.common.layer, doc);
+    // Inline \C0; (ByBlock) spans take the owning INSERT's resolved colour;
+    // a top-level MTEXT has no INSERT and draws with ACI 7 (white), matching
+    // resolve_color's entity-level ByBlock convention.
+    let byblock_color = match insert_color {
+        Some(c) => color_to_rgb_string(c, &mtext.common.layer, doc),
+        None => "255,255,255".to_string(),
+    };
     let wcs = ocs_to_wcs(mtext.normal, mtext.insertion_point);
     let rotation_deg = calc_text_rotation(mtext.rotation, mtext.normal);
     let mtext_doc = acadrust::entities::mtext_format::parse_mtext(&mtext.value, true);
@@ -1045,7 +1080,7 @@ fn mtext_to_features(mtext: &MText, doc: &CadDocument) -> Vec<Value> {
         .paragraphs
         .iter()
         .flat_map(|p| p.spans.iter())
-        .map(|s| resolve_mtext_span_color(s, &color, &layer_color))
+        .map(|s| resolve_mtext_span_color(s, &color, &layer_color, &byblock_color))
         .collect();
 
     let has_override = span_colors.iter().any(|c| c != &color);
@@ -2078,7 +2113,7 @@ fn expand_dimension_block(
                         sub_mut.common_mut().layer = parent_layer.to_string();
                     }
                 }
-                if let Some(fs) = entity_to_features(sub, doc) {
+                if let Some(fs) = entity_to_features(sub, doc, Some(parent_color)) {
                     for mut f in fs {
                         if let Some(props) = f.get_mut("properties").and_then(|p| p.as_object_mut()) {
                             props.insert("dimensionPart".into(), json!("arrow"));
@@ -2087,7 +2122,7 @@ fn expand_dimension_block(
                     }
                 }
             }
-        } else if let Some(fs) = entity_to_features(&ent, doc) {
+        } else if let Some(fs) = entity_to_features(&ent, doc, Some(parent_color)) {
             for mut f in fs {
                 let geom_type = f.get("geometry")
                     .and_then(|g| g.get("type"))
@@ -2434,7 +2469,7 @@ fn xtag(xml: &str, tag: &str) -> Option<String> {
 fn collect_positioning_baseline_features(
     doc: &CadDocument,
     layer_name: &str,
-    exploded_by_layer: &std::collections::HashMap<String, Vec<std::sync::Arc<EntityType>>>,
+    exploded_by_layer: &std::collections::HashMap<String, Vec<ExplodedMember>>,
 ) -> Vec<Value> {
     let mut features = Vec::new();
     struct TI {
@@ -2448,24 +2483,24 @@ fn collect_positioning_baseline_features(
     let mut texts: Vec<TI> = Vec::new();
     let mut lines: Vec<LE> = Vec::new();
     // Keep original text entities for feature output (font size, color, etc.)
-    let mut text_entities: Vec<EntityType> = Vec::new();
+    let mut text_entities: Vec<(EntityType, Option<Color>)> = Vec::new();
 
     // Helper closure: classify one entity into texts or lines
-    let mut classify = |e: &EntityType| match e {
+    let mut classify = |e: &EntityType, insert_color: Option<Color>| match e {
         EntityType::Text(t) => {
             let rp = t.alignment_point.unwrap_or(t.insertion_point);
             texts.push(TI {
                 pos: ocs_to_wcs(t.normal, rp),
                 text: acadrust::entities::mtext_format::parse_plain_text(&t.value).to_plain_text(),
             });
-            text_entities.push(e.clone());
+            text_entities.push((e.clone(), insert_color));
         }
         EntityType::MText(t) => {
             texts.push(TI {
                 pos: ocs_to_wcs(t.normal, t.insertion_point),
                 text: acadrust::entities::mtext_format::parse_mtext(&t.value, true).to_plain_text(),
             });
-            text_entities.push(e.clone());
+            text_entities.push((e.clone(), insert_color));
         }
         EntityType::Line(l) => {
             lines.push(LE {
@@ -2505,13 +2540,13 @@ fn collect_positioning_baseline_features(
         e.common().layer == layer_name
             && e.common().owner_handle == doc.header.model_space_block_handle
     }) {
-        classify(e);
+        classify(e, None);
     }
 
     // Exploded block entities on this layer (ByBlock colors already resolved)
     if let Some(exploded) = exploded_by_layer.get(layer_name) {
-        for e in exploded {
-            classify(e);
+        for (e, insert_color) in exploded {
+            classify(e, *insert_color);
         }
     }
     let mut avail: Vec<(usize, &TI)> = texts.iter().enumerate().collect();
@@ -2543,8 +2578,8 @@ fn collect_positioning_baseline_features(
     }
 
     // Output ALL text entities as proper features (preserving fontSize, color, etc.)
-    for te in &text_entities {
-        if let Some(fs) = entity_to_features(te, doc) {
+    for (te, insert_color) in &text_entities {
+        if let Some(fs) = entity_to_features(te, doc, *insert_color) {
             features.extend(fs);
         }
     }
@@ -2613,4 +2648,200 @@ fn vcross(a: (f64, f64, f64), b: (f64, f64, f64)) -> (f64, f64, f64) {
 }
 fn vnn(v: (f64, f64, f64)) -> (f64, f64, f64) {
     vn3(v.0, v.1, v.2)
+}
+#[cfg(all(test, not(feature = "server")))]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn pairs(items: &[(&str, &str)]) -> String {
+        items
+            .iter()
+            .map(|(c, v)| format!("{c}\r\n{v}\r\n"))
+            .collect()
+    }
+
+    /// Layer TXT is ACI 3 (green), layer 0 is ACI 7 (white).
+    const LAYER_TABLE: &str = concat!(
+        "0\r\nSECTION\r\n2\r\nTABLES\r\n",
+        "0\r\nTABLE\r\n2\r\nLAYER\r\n70\r\n2\r\n",
+        "0\r\nLAYER\r\n5\r\n10\r\n2\r\n0\r\n70\r\n0\r\n62\r\n7\r\n6\r\nCONTINUOUS\r\n",
+        "0\r\nLAYER\r\n5\r\n11\r\n2\r\nTXT\r\n70\r\n0\r\n62\r\n3\r\n6\r\nCONTINUOUS\r\n",
+        "0\r\nENDTAB\r\n0\r\nENDSEC\r\n",
+    );
+
+    const HEADER: &str = concat!(
+        "0\r\nSECTION\r\n2\r\nHEADER\r\n",
+        "9\r\n$ACADVER\r\n1\r\nAC1015\r\n",
+        "0\r\nENDSEC\r\n",
+    );
+
+    /// Block B holds one MTEXT (layer 0); the INSERT sits on layer TXT.
+    fn block_mtext_dxf(mtext_color: &str, value: &str, insert_color: &str) -> Vec<u8> {
+        let mut s = String::from(HEADER);
+        s.push_str(LAYER_TABLE);
+        s.push_str("0\r\nSECTION\r\n2\r\nBLOCKS\r\n");
+        s.push_str(&pairs(&[
+            ("0", "BLOCK"),
+            ("5", "20"),
+            ("8", "0"),
+            ("2", "B"),
+            ("70", "0"),
+            ("10", "0.0"),
+            ("20", "0.0"),
+            ("30", "0.0"),
+            ("3", "B"),
+        ]));
+        s.push_str(&pairs(&[
+            ("0", "MTEXT"),
+            ("5", "21"),
+            ("8", "0"),
+            ("62", mtext_color),
+            ("10", "0.0"),
+            ("20", "0.0"),
+            ("30", "0.0"),
+            ("40", "1.0"),
+            ("41", "10.0"),
+            ("71", "1"),
+            ("72", "1"),
+            ("1", value),
+        ]));
+        s.push_str("0\r\nENDBLK\r\n5\r\n22\r\n8\r\n0\r\n");
+        s.push_str("0\r\nENDSEC\r\n0\r\nSECTION\r\n2\r\nENTITIES\r\n");
+        s.push_str(&pairs(&[
+            ("0", "INSERT"),
+            ("5", "30"),
+            ("8", "TXT"),
+            ("62", insert_color),
+            ("2", "B"),
+            ("10", "0.0"),
+            ("20", "0.0"),
+            ("30", "0.0"),
+        ]));
+        s.push_str("0\r\nENDSEC\r\n0\r\nEOF\r\n");
+        s.into_bytes()
+    }
+
+    /// One top-level MTEXT on layer TXT, ByLayer entity colour.
+    fn top_level_mtext_dxf(value: &str) -> Vec<u8> {
+        let mut s = String::from(HEADER);
+        s.push_str(LAYER_TABLE);
+        s.push_str("0\r\nSECTION\r\n2\r\nENTITIES\r\n");
+        s.push_str(&pairs(&[
+            ("0", "MTEXT"),
+            ("5", "40"),
+            ("8", "TXT"),
+            ("10", "0.0"),
+            ("20", "0.0"),
+            ("30", "0.0"),
+            ("40", "1.0"),
+            ("41", "10.0"),
+            ("71", "1"),
+            ("72", "1"),
+            ("1", value),
+        ]));
+        s.push_str("0\r\nENDSEC\r\n0\r\nEOF\r\n");
+        s.into_bytes()
+    }
+
+    fn read_fixture(bytes: Vec<u8>) -> CadDocument {
+        DxfReader::from_reader(Cursor::new(bytes))
+            .unwrap()
+            .read()
+            .unwrap()
+    }
+
+    fn mtext_feature<'a>(layers: &'a [(String, Value)], text: &str) -> &'a Value {
+        layers
+            .iter()
+            .flat_map(|(_, fc)| fc["features"].as_array().unwrap())
+            .find(|f| f["properties"]["text"].as_str() == Some(text))
+            .unwrap_or_else(|| panic!("MTEXT feature {text:?} not found"))
+    }
+
+    /// AutoCAD: an inline \C0; (ByBlock) span takes the colour of the
+    /// INSERT referencing the block — not the layer colour, and not the
+    /// MTEXT's own explicit entity colour (red here, INSERT is blue).
+    #[test]
+    fn block_span_byblock_takes_insert_color() {
+        let doc = read_fixture(block_mtext_dxf("1", r"{\C0;A}B", "5"));
+        let layers = convert_document(&doc, &[], false);
+        let f = mtext_feature(&layers, "AB");
+        let props = &f["properties"];
+        assert_eq!(props["spanColors"], json!(["0,0,255", "255,0,0"]));
+        assert_eq!(props["color"], json!("0,0,255"));
+    }
+
+    /// AutoCAD: a top-level entity has no INSERT, so ByBlock draws with
+    /// ACI 7 — white in this pipeline, matching the entity-level
+    /// resolve_color convention.
+    #[test]
+    fn top_level_span_byblock_is_aci7_white() {
+        let doc = read_fixture(top_level_mtext_dxf(r"{\C0;X}Y"));
+        let layers = convert_document(&doc, &[], false);
+        let f = mtext_feature(&layers, "XY");
+        let props = &f["properties"];
+        assert_eq!(props["spanColors"], json!(["255,255,255", "0,255,0"]));
+        assert_eq!(props["color"], json!("255,255,255"));
+    }
+
+    /// Guard: \C256; (ByLayer) spans keep resolving to the layer colour,
+    /// and a ByBlock *entity* colour still inherits the INSERT colour
+    /// (layer-0 members also inherit the INSERT's layer TXT).
+    #[test]
+    fn block_span_bylayer_and_entity_byblock_unchanged() {
+        let doc = read_fixture(block_mtext_dxf("0", r"{\C256;A}B", "5"));
+        let layers = convert_document(&doc, &[], false);
+        let f = mtext_feature(&layers, "AB");
+        let props = &f["properties"];
+        assert_eq!(props["spanColors"], json!(["0,255,0", "0,0,255"]));
+        assert_eq!(props["color"], json!("0,255,0"));
+    }
+
+    fn span_color(value: &str, entity: &str, layer: &str, byblock: &str) -> String {
+        let doc = acadrust::entities::mtext_format::parse_mtext(value, true);
+        let span = &doc.paragraphs[0].spans[0];
+        resolve_mtext_span_color(span, entity, layer, byblock)
+    }
+
+    /// The resolver arms in isolation: ByBlock follows the INSERT context,
+    /// ByLayer the layer, explicit codes and the no-code fallback unchanged.
+    #[test]
+    fn span_resolver_arms() {
+        assert_eq!(
+            span_color(r"{\C0;A}", "255,0,0", "0,255,0", "0,0,255"),
+            "0,0,255"
+        );
+        assert_eq!(
+            span_color(r"{\C256;A}", "255,0,0", "0,255,0", "0,0,255"),
+            "0,255,0"
+        );
+        assert_eq!(
+            span_color(r"{\C1;A}", "255,0,0", "0,255,0", "0,0,255"),
+            "255,0,0"
+        );
+        assert_eq!(
+            span_color("A", "255,0,0", "0,255,0", "0,0,255"),
+            "255,0,0"
+        );
+        // Out-of-range ACI is ignored by the parser: no override at all,
+        // so the span falls back to the entity colour.
+        assert_eq!(
+            span_color(r"{\C999;A}", "255,0,0", "0,255,0", "0,0,255"),
+            "255,0,0"
+        );
+        // The defensive MTextColor::None arm resolves to the layer colour.
+        let mut doc = acadrust::entities::mtext_format::parse_mtext(r"{\C1;A}", true);
+        doc.paragraphs[0].spans[0].properties.color =
+            Some(acadrust::entities::mtext_format::MTextColor::None);
+        assert_eq!(
+            resolve_mtext_span_color(
+                &doc.paragraphs[0].spans[0],
+                "255,0,0",
+                "0,255,0",
+                "0,0,255"
+            ),
+            "0,255,0"
+        );
+    }
 }
