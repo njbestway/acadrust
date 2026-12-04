@@ -1491,6 +1491,24 @@ mod tests {
         let (a, b) = (pieces(k), pieces(r));
         assert_eq!(a.len(), 1);
         assert!(a[0].1.iter().zip(&b[0].1).all(|(p, q)| p.distance(q) < 1e-9));
+        // The stored reader keeps which of the two the record holds.
+        use crate::classes::civil::StoredProfileDefinition as D;
+        let arch = |h: Handle| match doc.get_entity(h) {
+            Some(EntityType::Extended(x)) => match &x.data {
+                ExtendedEntityData::Arch(a) => a.clone(),
+                _ => panic!(),
+            },
+            _ => panic!(),
+        };
+        let (sk, sr) = (arch(k).profile_stored_entities().unwrap(), arch(r).profile_stored_entities().unwrap());
+        assert_eq!(sk[0].definition, D::ParabolaTwoPointsK { start: v(0.0, 10.0), end: v(50.0, 11.0), k: 5.0 });
+        assert_eq!(sr[0].definition, D::ParabolaTwoPointsRadius { start: v(0.0, 10.0), end: v(50.0, 11.0), radius: 500.0 });
+        assert_eq!((sr[0].constraint, sr[0].crest), (13, Some(true)));
+        assert_eq!(arch(r).profile_alignment(), Some(al.value()));
+        assert_eq!(arch(al).profile_stored_entities(), None);
+        let h = arch(k).profile_header().unwrap();
+        assert_eq!((h.form(), h.offset), (crate::classes::civil::ProfileForm::Design, 0.0));
+        assert_eq!(arch(al).profile_header(), None);
     }
 
     #[test]
@@ -1542,6 +1560,8 @@ mod tests {
         // The parabola crossing the arc's start is cut in two (OB01).
         let o = a.profile_offset().unwrap();
         assert_eq!((o.source, o.slope, o.offset), (fg.value(), 0.02, -10.0));
+        let h = a.profile_header().unwrap();
+        assert_eq!((h.form(), h.offset), (crate::classes::civil::ProfileForm::Offset, -10.0));
         assert_eq!(o.entity_map, vec![(1, vec![1]), (2, vec![4, 5]), (3, vec![2, 3])]);
         let pvis = a.profile_pvis();
         assert!((pvis[0].point.y - 10.2).abs() < 1e-12);

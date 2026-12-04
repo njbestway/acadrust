@@ -53,7 +53,7 @@ pub use section_bands::{BandKeyValue, SectionDataBandGroup, SectionDataBandLabel
 pub use label_style::{LabelArrowComponent, LabelBlockComponent, LabelBorder, LabelDraggedState, LabelIteratorComponent, LabelLeader, LabelLineComponent, LabelStyleSettings, LabelTextComponent, LabelTickComponent};
 pub use network::{PartField, PressurePipe, PressurePort};
 pub use parameters::{Parameter, ParameterValue};
-pub use profile::{CurveMinimumK, OffsetProfile, ProfileCriteria, ProfileLocking, ProfilePiece, ProfileViewFrame, Pvi};
+pub use profile::{CurveMinimumK, OffsetProfile, ProfileCriteria, ProfileForm, ProfileHeader, ProfileLocking, ProfilePiece, ProfileViewFrame, Pvi, StoredProfileDefinition, StoredProfileEntity};
 pub use parcel_segments::ParcelSegmentGeometry;
 pub use segment_labels::{
     GeneralSegmentAttached, GeneralSegmentBody, GeneralSegmentScaffold, SegmentLabel, SegmentLabelKind, SegmentTable,
@@ -548,14 +548,25 @@ impl ArchEntityData {
             .unwrap_or_default()
     }
 
-    /// Station equations of a Civil 3D alignment, in station order.
+    /// Station equations of a Civil 3D alignment, in station order; empty
+    /// also when the table is not found (see [`Self::alignment_timing`]).
     pub fn alignment_station_equations(&self) -> Vec<StationEquation> {
-        self.alignment_equations_and_speeds().0
+        self.alignment_timing().unwrap_or_default().0
     }
 
-    /// Design speeds of a Civil 3D alignment, in station order.
+    /// Design speeds of a Civil 3D alignment, in station order; empty also
+    /// when the table is not found (see [`Self::alignment_timing`]).
     pub fn alignment_design_speeds(&self) -> Vec<DesignSpeed> {
-        self.alignment_equations_and_speeds().1
+        self.alignment_timing().unwrap_or_default().1
+    }
+
+    /// Station equations and design speeds together: `None` when the table
+    /// holding them is not found in the record, `Some` with empty lists when
+    /// it is found and stores none.
+    pub fn alignment_timing(&self) -> Option<(Vec<StationEquation>, Vec<DesignSpeed>)> {
+        let (first, last) = self.alignment_station_range()?;
+        let (data, start, end) = self.main_stream()?;
+        alignment::equations_and_speeds(data, start, end, first, last)
     }
 
     /// The superelevation curves of an alignment whose superelevation block
@@ -576,15 +587,6 @@ impl ArchEntityData {
         let (first, last) = self.alignment_station_range()?;
         let (data, start, end) = self.main_stream()?;
         alignment::equations_and_speeds_with_ids(data, start, end, first, last)
-    }
-
-    fn alignment_equations_and_speeds(&self) -> (Vec<StationEquation>, Vec<DesignSpeed>) {
-        let Some((first, last)) = self.alignment_station_range() else {
-            return Default::default();
-        };
-        self.main_stream()
-            .map(|(data, start, end)| alignment::equations_and_speeds(data, start, end, first, last))
-            .unwrap_or_default()
     }
 
     /// First and last station of the first solved run.
@@ -1040,6 +1042,42 @@ impl ArchEntityData {
             .unwrap_or_default()
     }
 
+    /// A design profile's entities as their records store them, in stored
+    /// order (follow `previous`/`next` for link order): ids, links,
+    /// constraint and the stored parameters, as
+    /// [`Self::alignment_elements`] gives an alignment's. `None` for
+    /// another object or when the grammar refuses the entity section; an
+    /// empty list for a profile without entities.
+    pub fn profile_stored_entities(&self) -> Option<Vec<StoredProfileEntity>> {
+        if self.civil_kind() != Some(CivilKind::Profile) {
+            return None;
+        }
+        let (data, start, end) = self.main_stream()?;
+        profile::stored_entities(data, start, end)
+    }
+
+    /// The fields a profile record stores before its entity list: the
+    /// kind word, the station range, the offset a sampled chain is sampled
+    /// at and an offset profile's offset, as stored. `None` for another
+    /// object or when the section does not read.
+    pub fn profile_header(&self) -> Option<ProfileHeader> {
+        (self.civil_kind() == Some(CivilKind::Profile)).then_some(())?;
+        let (data, start, end) = self.main_stream()?;
+        profile::header(data, start, end)
+    }
+
+    /// The alignment a profile belongs to.
+    pub fn profile_alignment(&self) -> Option<u64> {
+        (self.civil_kind() == Some(CivilKind::Profile)).then_some(())?;
+        self.typed_handles().get(12).map(|r| r.0).filter(|h| *h != 0)
+    }
+
+    /// The surface a surface profile samples.
+    pub fn profile_surface(&self) -> Option<u64> {
+        (self.civil_kind() == Some(CivilKind::Profile)).then_some(())?;
+        self.typed_handles().get(13).map(|r| r.0).filter(|h| *h != 0)
+    }
+
     /// Design Criteria settings of a design profile.
     pub fn profile_criteria(&self) -> Option<ProfileCriteria> {
         if self.civil_kind() != Some(CivilKind::Profile) {
@@ -1186,9 +1224,10 @@ impl ArchEntityData {
     ///
     /// ```text
     /// BL 80, BL 0, BL 80, BL 80, BL 0, BL 0x10025F04, 6 bits (010010,
-    ///   a keyed class head without keys), 128 zero bits, BL 0, BL edge,
+    ///   a keyed class head without keys), 128 zero bits, BL marker, BL edge,
     ///   7 bits, BS 0x04BE
     /// ```
+    /// The application writes marker 0 or 1 before the edge in this form.
     pub fn feature_line_edge(&self) -> Option<i32> {
         if self.dxf_name != "AECC_FEATURE_LINE" {
             return None;
@@ -1200,7 +1239,7 @@ impl ArchEntityData {
         }
         (bits.bits_value(6)? == 0b010010).then_some(())?;
         bits.skip(128)?;
-        (bits.bit_long()? == 0).then_some(())?;
+        matches!(bits.bit_long()?, 0 | 1).then_some(())?;
         bits.bit_long()
     }
 
