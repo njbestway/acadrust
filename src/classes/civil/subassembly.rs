@@ -150,6 +150,7 @@ fn indices(bits: &mut Bits, limit: usize) -> Option<Vec<u32>> {
 /// 010101 (keyed):  RC n, n x key (see alignment::class_keys), BL, 121 bits
 /// 00xxxx (older):  20 bits, BL 1, BL n, n x key, BL, 121 bits
 ///                  or 20 bits, BL 0, BL 0, 128 bits
+/// 010010 (no keys): 128 bits
 /// other (no keys): RC 0, 120 bits
 /// ```
 ///
@@ -179,6 +180,9 @@ fn shape_at(data: &[u8], start: usize, end: usize) -> Option<usize> {
             }
             _ => return None,
         }
+    } else if tag == 0b01_0010 {
+        // The unkeyed tag 18 prefix has the same width when populated.
+        bits.skip(128)?;
     } else {
         (bits.bits_value(8)? == 0).then_some(())?;
         bits.pos += 120;
@@ -329,30 +333,30 @@ fn attachment_tag(bits: &mut Bits) -> Option<i16> {
 }
 
 /// Parent point indices in subassembly order, read after the baseline
-/// point: 160 bits, then lists until an empty one, each `BL n` and `n`
-/// nodes (two attachment records, `BL point`, `BL`, `BL`), then 36 bits to
-/// the end of the body.
-// ponytail: the 160 and 36 bits are skipped by length (the same length in
-// every assembly seen); read them field by field once a drawing varies them.
-fn attachment_points(data: &[u8], pos: usize, end: usize) -> Option<Vec<u32>> {
+/// point: a 160-bit prefix (152 for the compact empty form), then lists
+/// until an empty one, each `BL n` and `n` nodes. A node holds two
+/// attachment records, `BL point` and two `BD` values. The trailer is 36 bits.
+fn attachment_points(data: &[u8], pos: usize, end: usize, expected: usize) -> Option<Vec<u32>> {
     let mut bits = Bits::new(data, pos, end);
-    (bits.remaining() >= 160).then_some(())?;
-    bits.pos += 160;
+    let prefix = if expected == 0 && bits.remaining() == 190 { 152 } else { 160 };
+    bits.skip(prefix)?;
     let mut points = Vec::new();
     loop {
-        let n = bits.bit_long()?;
+        let n = usize::try_from(bits.bit_long()?).ok()?;
         if n == 0 {
             break;
         }
+        (n <= expected - points.len()).then_some(())?;
         for _ in 0..n {
             attachment_tag(&mut bits)?;
             attachment_tag(&mut bits)?;
             points.push(u32::try_from(bits.bit_long()?).ok()?);
-            bits.bit_long()?;
-            bits.bit_long()?;
+            let first = bits.bit_double()?;
+            let second = bits.bit_double()?;
+            (first.is_finite() && second.is_finite()).then_some(())?;
         }
     }
-    (bits.remaining() == 36).then_some(points)
+    (points.len() == expected && bits.remaining() == 36).then_some(points)
 }
 
 /// The baseline point is a `3BD` after the class header
@@ -384,10 +388,10 @@ pub(super) fn assembly_layout(data: &[u8], start: usize, end: usize, handles: &[
     // (subassembly, parent) pairs, then the drawing's Civil root.
     let style = handles.iter().take(3).position(|h| *h != 0)?;
     let pairs = handles.get(style + 1..handles.len().checked_sub(1)?)?;
-    let points = attachment_points(data, bits.pos, end)?;
-    if pairs.len() % 2 != 0 || pairs.len() / 2 != points.len() {
+    if pairs.len() % 2 != 0 {
         return None;
     }
+    let points = attachment_points(data, bits.pos, end, pairs.len() / 2)?;
     let attachments = pairs
         .chunks(2)
         .zip(points)
@@ -408,6 +412,73 @@ mod tests {
     fn bits_of(s: &str) -> Vec<u8> {
         let s: Vec<u8> = s.bytes().filter(|b| *b == b'0' || *b == b'1').collect();
         s.chunks(8).map(|c| c.iter().enumerate().fold(0u8, |a, (i, b)| a | ((b - b'0') << (7 - i)))).collect()
+    }
+
+    fn assembly_body(prefix: usize, links: &[(i32, f64, f64)]) -> (Vec<u8>, usize) {
+        use crate::io::dwg::{dwg_stream_writers::DwgBitWriter, dwg_version::DwgVersion};
+        use crate::types::DxfVersion;
+
+        let mut writer = DwgBitWriter::new(DwgVersion::AC24, DxfVersion::AC1032);
+        for value in [80, 0, 80, 80, 0, 0x1002_5F04, 0, 128] {
+            writer.write_bit_long(value);
+        }
+        for _ in 0..98 {
+            writer.write_bit(false);
+        }
+        for coordinate in [11.25, -7.5, 2.0] {
+            writer.write_bit_double(coordinate);
+        }
+        for _ in 0..prefix {
+            writer.write_bit(false);
+        }
+        if !links.is_empty() {
+            writer.write_bit_long(links.len() as i32);
+        }
+        for &(point, first, second) in links {
+            for _ in 0..2 {
+                for value in [80, 80, 0] {
+                    writer.write_bit_short(value);
+                }
+                writer.write_bit(true);
+                writer.write_bit_long(240);
+                for bit in [false, false, true, false, false] {
+                    writer.write_bit(bit);
+                }
+            }
+            writer.write_bit_long(point);
+            writer.write_bit_double(first);
+            writer.write_bit_double(second);
+        }
+        writer.write_bit_long(0);
+        for _ in 0..36 {
+            writer.write_bit(false);
+        }
+        let len = writer.position_in_bits() as usize;
+        (writer.into_bytes(), len)
+    }
+
+    #[test]
+    fn reads_assembly_attachment_doubles_without_losing_the_following_node() {
+        let (body, len) = assembly_body(160, &[(0, 2.25, -1.5), (3, 0.0, 0.0)]);
+        let handles = [0, 0, 1, 44, 0, 55, 44, 2];
+        let layout = assembly_layout(&body, 0, len, &handles).expect("assembly attachments");
+        assert_eq!(layout.origin, Vector3::new(11.25, -7.5, 2.0));
+        assert_eq!(layout.attachments, vec![
+            Attachment { subassembly: 44, parent: 0, point: 0 },
+            Attachment { subassembly: 55, parent: 44, point: 3 },
+        ]);
+        assert!(assembly_layout(&body, 0, len - 1, &handles).is_none());
+    }
+
+    #[test]
+    fn reads_empty_assembly_with_compact_attachment_prefix() {
+        let (body, len) = assembly_body(152, &[]);
+        let handles = [0, 0, 1, 2];
+        let layout = assembly_layout(&body, 0, len, &handles).expect("compact empty assembly");
+        assert_eq!(layout.origin, Vector3::new(11.25, -7.5, 2.0));
+        assert!(layout.attachments.is_empty());
+        assert!(assembly_layout(&body, 0, len - 1, &handles).is_none());
+        assert!(assembly_layout(&body, 0, len, &[0, 0, 1, 44, 0, 2]).is_none());
     }
 
     #[test]
@@ -453,6 +524,34 @@ mod tests {
             .chain(extra)
             .map(|s| s.to_string())
             .collect()
+    }
+
+    #[test]
+    fn reads_tag_18_with_a_nonzero_prefix() {
+        // The 128-bit block can contain data in any position. The shape
+        // follows the usual frame and uses the standard point and link lists.
+        let header = "01010100001001010100000101010000100000000100010111110000001000010000";
+        let frame = "10 10 10 01 10 10 10 01 10 10 10 01 01";
+        let link = "01 00000001 01 00000001 10 01 00000010 00000000 00000000 00000000 00000000 00000001 00000000 00000000 00000000";
+        let s = |tag: &str, prefix: &str| {
+            format!("{header} {tag} {prefix} {frame} {} {} {link} 10 {PARAMS}",
+                "0".repeat(62), two_points())
+        };
+        let strings = texts(&["P0", "P1", "L0", "ParName", "ParDisplay", "", "", "END"]);
+        for prefix in ["10100101".repeat(16), "1".repeat(128)] {
+            let bytes = bits_of(&s("010010", &prefix));
+            let shape = find(&bytes, 0, bytes.len() * 8, &strings).expect("tag 18 shape");
+            assert_eq!(shape.points, vec![Vector2::new(0.0, 0.0), Vector2::new(1.0, 0.0)]);
+            assert_eq!(shape.links, vec![vec![0, 1]]);
+            assert!(shape.areas.is_empty());
+            assert_eq!(shape.link_codes, vec![vec!["L0".to_string()]]);
+            let params = parameters(&bytes, 0, bytes.len() * 8, &strings).unwrap();
+            assert_eq!(params[0].value, ParameterValue::Integer(1));
+            assert!(find(&bytes, 0, 201, &strings).is_none());
+
+            let other = bits_of(&s("010011", &prefix));
+            assert!(find(&other, 0, other.len() * 8, &strings).is_none());
+        }
     }
 
     #[test]

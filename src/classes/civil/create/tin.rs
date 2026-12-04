@@ -369,6 +369,7 @@ fn write_operation(w: &mut DwgMergedWriter, operation: &TinOperation, guid: [u8;
         TinOperation::Import { .. } => 33,
         TinOperation::Transform(_) => 34,
         TinOperation::Polygon(_) => 35,
+        TinOperation::Kind36(_) => 36,
         TinOperation::Kind40(_) => 40,
         TinOperation::PasteSurface => 12,
         TinOperation::DrawingObjects { .. } => 31,
@@ -441,7 +442,7 @@ fn write_operation(w: &mut DwgMergedWriter, operation: &TinOperation, guid: [u8;
             w.write_bit_long(*file_time as i32);
             bits(w, &format!("{:03b}", options & 7));
         }
-        TinOperation::Polygon(p) => {
+        TinOperation::Polygon(p) | TinOperation::Kind36(p) => {
             w.write_bit_long(p.len() as i32);
             for v in p {
                 w.write_raw_double(v.x);
@@ -829,6 +830,9 @@ fn add_surface(doc: &mut CadDocument, props: &SurfaceProperties, definitions: &[
         return Err(invalid("a surface holds at most 31 definitions"));
     }
     for d in definitions {
+        if matches!(d.operation, TinOperation::Kind36(_)) {
+            return Err(invalid("rebuilding TIN definition kind 36 is unsupported"));
+        }
         if d.sources.len() != d.source_count() || d.texts.len() != d.text_count() {
             return Err(invalid("a definition's texts or sources do not match its kind"));
         }
@@ -1023,6 +1027,52 @@ mod tests {
         }
         set_root_entry(&mut doc, 31, tree).unwrap();
         doc
+    }
+
+    #[test]
+    fn a_compact_data_reference_uses_its_numbered_local_name() {
+        use crate::entities::{EntityType, ExtendedEntityData};
+
+        let mut doc = drawing();
+        let source = add_empty_tin_surface(&mut doc, "Source terrain", None).unwrap();
+        let EntityType::Extended(entity) = doc.get_entity(source).unwrap() else {
+            panic!("expected a custom TIN entity");
+        };
+        let ExtendedEntityData::Arch(data) = &entity.data else {
+            panic!("expected an architectural record");
+        };
+        let (raw, start, end) = data.main_stream().unwrap();
+        let fields: String = (start..end)
+            .map(|bit| if raw[bit / 8] & (0x80 >> (bit % 8)) != 0 { '1' } else { '0' })
+            .collect();
+        let mut common = entity.common.clone();
+        common.handle = doc.allocate_handle();
+        let local_name = "Survey terrain (2) (1)";
+        let strings = [
+            "",
+            "",
+            "../references/Terrain.dwg",
+            "AeccDbSurfaceTin",
+            "C:/Source/TERRAIN.DWG:Survey terrain",
+            local_name,
+            "Existing terrain reference",
+            "",
+        ].map(String::from).to_vec();
+        let handle = put_entity(
+            &mut doc,
+            "AECC_TIN_SURFACE",
+            common,
+            |writer| bits(writer, &fields),
+            Body { refs: Vec::new(), strings },
+        ).unwrap();
+        let EntityType::Extended(entity) = doc.get_entity(handle).unwrap() else {
+            panic!("expected a custom TIN entity");
+        };
+        let ExtendedEntityData::Arch(data) = &entity.data else {
+            panic!("expected an architectural record");
+        };
+        assert!(data.tin_surface().is_some());
+        assert_eq!(data.surface_name().as_deref(), Some(local_name));
     }
 
     #[test]

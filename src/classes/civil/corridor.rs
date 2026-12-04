@@ -1,7 +1,7 @@
 //! Corridor feature lines.
 //!
 //! A corridor body stores its feature lines as groups, one per point code
-//! in the order of the corridor's code list:
+//! used by the baseline:
 //!
 //! ```text
 //! BL  segment count
@@ -14,7 +14,10 @@
 //! [`walk`]).
 
 use super::bits::Bits;
+use crate::io::dwg::dwg_stream_readers::merged_reader::DwgMergedReader;
 use crate::types::Vector3;
+use std::collections::BTreeMap;
+use std::ops::Range;
 
 type Groups = Vec<Vec<Vec<(f64, Vector3)>>>;
 
@@ -207,11 +210,63 @@ pub struct CorridorDefinition {
     pub baselines: Vec<CorridorBaseline>,
 }
 
-/// Feature lines of a corridor per baseline: each baseline's groups, one
-/// per point code in the order of the corridor's code list, each group
-/// holding that code's segments. Empty for a record [`walk`] does not read.
+/// Feature lines of a corridor per baseline, in stored group order. Each
+/// group holds a point code's segments. Empty for an unreadable record.
 pub(super) fn baselines(data: &[u8], start: usize, end: usize) -> Vec<Groups> {
     walk(&mut Bits::new(data, start, end)).map(|found| found.groups).unwrap_or_default()
+}
+
+/// Return groups aligned to the record-wide point-code catalog.
+pub(super) fn aligned_baselines(
+    data: &[u8], start: usize, end: usize, open_text: impl FnOnce() -> Option<DwgMergedReader>,
+) -> Option<Vec<Groups>> {
+    let found = walk(&mut Bits::new(data, start, end))?;
+    if found.groups.iter().all(|groups| groups.is_empty() || groups.len() == found.codes) {
+        return Some(found.groups);
+    }
+    let mut text = open_text()?;
+    align_built_groups(found, &mut text)
+}
+
+fn read_corridor_text(reader: &mut DwgMergedReader) -> Option<String> {
+    let before = reader.text_remaining_bits();
+    let value = reader.try_read_variable_text()?;
+    reader.check_error().ok()?;
+    (reader.text_remaining_bits() < before).then_some(value)
+}
+
+fn align_built_groups(found: Walked, reader: &mut DwgMergedReader) -> Option<Vec<Groups>> {
+    (found.built_code_texts.len() == found.groups.len()).then_some(())?;
+    let mut text_index = 4 + found.text_keys;
+    for _ in 0..text_index {
+        read_corridor_text(reader)?;
+    }
+    let catalog = (0..found.codes).map(|i| Some((read_corridor_text(reader)?, i)))
+        .collect::<Option<BTreeMap<_, _>>>()?;
+    (catalog.len() == found.codes && !catalog.contains_key("")).then_some(())?;
+    text_index += found.codes;
+
+    let mut aligned = Vec::with_capacity(found.groups.len());
+    for (span, groups) in found.built_code_texts.into_iter().zip(found.groups) {
+        (span.start >= text_index && span.len() == groups.len()).then_some(())?;
+        for _ in text_index..span.start {
+            read_corridor_text(reader)?;
+        }
+        let mut slots = vec![None; found.codes];
+        for group in groups {
+            let code = read_corridor_text(reader)?;
+            let index = *catalog.get(&code)?;
+            if slots[index].replace(group).is_some() {
+                return None;
+            }
+        }
+        aligned.push(slots.into_iter().map(Option::unwrap_or_default).collect());
+        text_index = span.end;
+    }
+    for _ in text_index..found.built_text_end {
+        read_corridor_text(reader)?;
+    }
+    (reader.text_remaining_bits() == 0).then_some(aligned)
 }
 
 /// A corridor surface's head after its GUID:
@@ -304,6 +359,10 @@ struct Walked {
     text_keys: usize,
     /// Feature line code settings (`BL n` after the 82).
     codes: usize,
+    /// Each built baseline's point-code list in the record's text stream.
+    built_code_texts: Vec<Range<usize>>,
+    /// Number of texts expected through the last built baseline.
+    built_text_end: usize,
     outline_lists: Vec<Vec<CorridorBoundary>>,
     /// Per region in corridor order: nodes of each assembly group.
     region_groups: Vec<Vec<usize>>,
@@ -436,15 +495,11 @@ fn walk(bits: &mut Bits) -> Option<Walked> {
     let mut regions = u32::from(bits.bits_value(6)?);
     let mut records = u32::try_from(bits.bit_long()?).ok()?;
     w.unbuilt = records == 0;
+    let mut text_slots = 4 + w.text_keys + w.codes
+        + w.definition.surfaces.iter().map(|s| 1 + s.link_codes.len() + s.feature_line_codes.len()).sum::<usize>()
+        + w.outline_lists.iter().map(|list| 1 + 2 * list.len()).sum::<usize>();
     for baseline in 0..baselines {
         if baseline > 0 {
-            if !w.unbuilt {
-                bits.skip(2)?;
-                let stations = added_stations(bits)?;
-                if let Some(last) = w.definition.baselines.last_mut() {
-                    last.stations = stations;
-                }
-            }
             regions = u32::try_from(bits.bit_long()?).ok()?;
             records = u32::try_from(bits.bit_long()?).ok()?;
         }
@@ -452,9 +507,9 @@ fn walk(bits: &mut Bits) -> Option<Walked> {
         for _ in 0..regions {
             let mut words = None;
             for index in 0..records {
-                words = station(bits, index > 0)?.or(words);
+                words = station(bits, index > 0, &mut text_slots)?.or(words);
             }
-            let (next, found) = region(bits, guids, words, !w.unbuilt, &mut w)?;
+            let (next, found) = region(bits, guids, words, !w.unbuilt, &mut w, &mut text_slots)?;
             line.regions.push(found);
             records = next;
         }
@@ -481,11 +536,15 @@ fn walk(bits: &mut Bits) -> Option<Walked> {
         (records == 1).then_some(())?;
         bits.bit()?;
         bits.skip(128)?;
-        let n = bits.bit_long()?;
+        let n = usize::try_from(bits.bit_long()?).ok()?;
+        (n <= bits.remaining() / 2).then_some(())?;
         w.groups.push((0..n).map(|_| fields_group(bits)).collect::<Option<Groups>>()?);
-        bits.bit()?;
-        bits.bit()?;
-        bits.skip(128)?;
+        let through_codes = text_slots.checked_add(n)?;
+        w.built_code_texts.push(text_slots..through_codes);
+        let (stations, extra_texts) = built_baseline_tail(bits, baseline + 1 < baselines)?;
+        text_slots = through_codes.checked_add(1 + stations.len() + extra_texts)?;
+        w.built_text_end = text_slots;
+        line.stations = stations;
         w.definition.baselines.push(line);
     }
     // The settings kept in keys, one value per region.
@@ -503,6 +562,42 @@ fn walk(bits: &mut Bits) -> Option<Walked> {
         }
     }
     Some(w)
+}
+
+/// The ordinary tail has two bits and an identifier. Between baselines it
+/// includes the added stations after two more bits. The observed tagged
+/// tail begins with B 1, the one-byte BL 2, a bit and an identifier. Its
+/// transition is BL 0, or BL 2 followed by three identifiers separated by
+/// the bit pairs 00 and 10.
+fn built_baseline_tail(bits: &mut Bits, has_next: bool) -> Option<(Vec<(f64, String)>, usize)> {
+    let start = bits.pos;
+    let mut extra_texts = 0;
+    if bits.bit()? && bits.bits_value(2)? == 1 && bits.raw_short_byte()? == 2 {
+        bits.skip(1 + 128)?;
+        if has_next {
+            match bits.bit_long()? {
+                0 => {}
+                2 => {
+                    bits.skip(128)?;
+                    (bits.bits_value(2)? == 0).then_some(())?;
+                    bits.skip(128)?;
+                    (bits.bits_value(2)? == 2).then_some(())?;
+                    bits.skip(128)?;
+                    // This form stores two texts after the baseline name.
+                    extra_texts = 2;
+                }
+                _ => return None,
+            }
+        }
+    } else {
+        bits.pos = start;
+        bits.skip(2 + 128)?;
+        if has_next {
+            bits.skip(2)?;
+            return Some((added_stations(bits)?, 0));
+        }
+    }
+    Some((Vec::new(), extra_texts))
 }
 
 /// `BL n, n x BD`: a baseline's added stations (descriptions are texts).
@@ -524,7 +619,7 @@ fn object_rest(bits: &mut Bits) -> Option<()> {
 /// One station: `[after a region's first: B], BD station, GUID, BL, BL, BL,
 /// BL`, assembly groups (see [`assembly`]), `BL n`, `n x` applied
 /// subassembly (see [`body`]), `BL 19`. Returns the last body's word count.
-fn station(bits: &mut Bits, after_first: bool) -> Option<Option<u32>> {
+fn station(bits: &mut Bits, after_first: bool, text_slots: &mut usize) -> Option<Option<u32>> {
     if after_first {
         bits.bit()?;
     }
@@ -533,10 +628,11 @@ fn station(bits: &mut Bits, after_first: bool) -> Option<Option<u32>> {
     for _ in 0..4 {
         bits.bit_long()?;
     }
-    assembly(bits)?;
+    *text_slots = text_slots.checked_add(3 + assembly_group_texts(&assembly(bits)?))?;
     let mut words = None;
-    for _ in 0..bits.bit_long()? {
-        words = Some(body(bits)?);
+    let bodies = bits.bit_long()?;
+    for index in 0..bodies {
+        words = Some(body(bits, index + 1 < bodies, text_slots)?);
     }
     (bits.bit_long()? == 19).then_some(words)
 }
@@ -570,12 +666,24 @@ fn assembly(bits: &mut Bits) -> Option<Vec<usize>> {
     }
 }
 
+fn assembly_group_texts(groups: &[usize]) -> usize {
+    groups.iter().map(|&nodes| 2 + 2 * nodes).sum()
+}
+
+fn count_shape_codes(bits: &mut Bits, text_slots: &mut usize) -> Option<()> {
+    let codes = usize::try_from(bits.bit_long()?).ok()?;
+    *text_slots = text_slots.checked_add(codes)?;
+    Some(())
+}
+
 /// Words of an applied subassembly before its end.
 const WORDS: u32 = 18;
 
 /// One applied subassembly: `object, BL 8, object`, its shape, its parameter
 /// set, then 18 words, each a count of target items or `0x8004xxxx` with no
 /// items, and `BL -1` (0 when the shape and parameter set are empty).
+/// Some stations write `BL 3` before the next applied subassembly; its
+/// normal object headers are still required by the following body read.
 /// Returns the number of words.
 ///
 /// ```text
@@ -586,12 +694,12 @@ const WORDS: u32 = 18;
 // ponytail: the word list is read as 18 words and its end; every sample
 // (all versions, 39084 lists) has 18. A list ending earlier with -1 is still
 // read.
-fn body(bits: &mut Bits) -> Option<u32> {
+fn body(bits: &mut Bits, has_next_body: bool, text_slots: &mut usize) -> Option<u32> {
     object(bits)?;
     (bits.bit_long()? == 8).then_some(())?;
     object(bits)?;
     for _ in 0..bits.bit_long()? {
-        bits.bit_long()?;
+        count_shape_codes(bits, text_slots)?;
         bits.bit_long()?;
         for _ in 0..3 {
             bits.bit_double()?;
@@ -599,7 +707,7 @@ fn body(bits: &mut Bits) -> Option<u32> {
     }
     for areas in [false, true] {
         for _ in 0..bits.bit_long()? {
-            bits.bit_long()?;
+            count_shape_codes(bits, text_slots)?;
             bits.bit()?;
             bits.bit()?;
             for _ in 0..bits.bit_long()? {
@@ -610,18 +718,23 @@ fn body(bits: &mut Bits) -> Option<u32> {
             }
         }
     }
-    super::parameters::read_with(bits, &mut || Some(String::new()))?;
+    super::parameters::read_with(bits, &mut || {
+        *text_slots = text_slots.checked_add(1)?;
+        Some(String::new())
+    })?;
     let mut words = 0;
     loop {
         if words == WORDS {
-            return matches!(bits.bit_long()?, -1 | 0).then_some(words);
+            let tail = bits.bit_long()?;
+            return (matches!(tail, -1 | 0) || (tail == 3 && has_next_body)).then_some(words);
         }
         let count = bits.bit_long()?;
         match count {
             -1 => return Some(words),
             0.. => {
                 for _ in 0..count {
-                    target(bits)?;
+                    let objects = target(bits)?.map_or(0, |item| item.0);
+                    *text_slots = text_slots.checked_add(5 + objects)?;
                 }
             }
             // ponytail: the low half of the word is skipped (0 or 4 in the
@@ -822,8 +935,7 @@ pub(super) fn definition(data: &[u8], start: usize, end: usize, strings: &[Strin
     Some(w.definition)
 }
 
-/// The corridor's point codes that have feature lines, in the order of its
-/// code list (the order of each baseline's feature line groups): the texts
+/// The corridor-wide point codes that have feature lines: the texts
 /// after the name, the description and one text per text key.
 pub(super) fn point_codes(data: &[u8], start: usize, end: usize, strings: &[String]) -> Option<Vec<String>> {
     let w = walk(&mut Bits::new(data, start, end))?;
@@ -852,7 +964,7 @@ pub(super) fn point_codes(data: &[u8], start: usize, end: usize, strings: &[Stri
 /// along target curves. A target entry's list 5 holds its surface targets,
 /// 8 its offset and 9 its elevation targets.
 // ponytail: the 2-bit run is skipped by length (00 in every sample).
-fn region(bits: &mut Bits, guids: bool, words: Option<u32>, lead: bool, w: &mut Walked) -> Option<(u32, CorridorRegion)> {
+fn region(bits: &mut Bits, guids: bool, words: Option<u32>, lead: bool, w: &mut Walked, text_slots: &mut usize) -> Option<(u32, CorridorRegion)> {
     if lead {
         bits.bit()?;
     }
@@ -860,7 +972,9 @@ fn region(bits: &mut Bits, guids: bool, words: Option<u32>, lead: bool, w: &mut 
     for _ in 0..4 {
         bits.bit_long()?;
     }
-    w.region_groups.push(assembly(bits)?);
+    let groups = assembly(bits)?;
+    *text_slots = text_slots.checked_add(4 + assembly_group_texts(&groups))?;
+    w.region_groups.push(groups);
     let mut ends = [0.0; 2];
     for end in &mut ends {
         if guids {
@@ -908,6 +1022,7 @@ fn region(bits: &mut Bits, guids: bool, words: Option<u32>, lead: bool, w: &mut 
         for list in 0..lists {
             for _ in 0..bits.bit_long()? {
                 let item = target(bits)?;
+                *text_slots = text_slots.checked_add(4 + item.map_or(0, |t| t.0))?;
                 entry.push(item.map(|(objects, farthest)| (list as usize, objects, farthest)));
                 if let (Some(kind), Some((objects, farthest))) = (TargetKind::of_list(list as usize), item) {
                     found.push(RegionTarget { subassembly: 0, name: String::new(), kind, objects: vec![0; objects], farthest });
@@ -996,6 +1111,78 @@ mod tests {
         assert_eq!(bits.bit_double(), Some(0.0));
         assert_eq!(outlines(&mut bits).unwrap()[0][0].kind, 0x8000_0002);
         assert_eq!(bits.pos, len);
+    }
+
+    #[test]
+    fn reads_station_with_a_separator_before_the_next_applied_subassembly() {
+        let bl80 = "01 01010000";
+        let object = format!("{bl80} {bl80} 00 00000000 00000000 10111110 00000100");
+        let guid = "0".repeat(128);
+        let target_words = "10 ".repeat(18);
+        // No points, links, areas or parameters. Each target list is empty.
+        let body = format!(
+            "{object} 01 00001000 {object} 10 10 10 10 10 01 1010 10 10 10 {target_words}"
+        );
+        // A station with one assembly node and two applied subassemblies.
+        let s = format!(
+            "10 {guid} 10 10 10 10 {object} {object} 10 10 10 10 01 00000010
+             {body} 01 00000011 {body} 10 01 00010011"
+        );
+        let data = bits_of(&s);
+        let len = s.bytes().filter(|b| *b == b'0' || *b == b'1').count();
+        let mut bits = Bits::new(&data, 0, len);
+        assert_eq!(station(&mut bits, false, &mut 0), Some(Some(18)));
+        assert_eq!(bits.pos, len);
+    }
+
+
+    // A built corridor with two baselines and one station and point per baseline.
+    fn two_built_baselines(transition: &str) -> Option<Walked> {
+        let bl80 = "01 01010000";
+        let zero = "10";
+        let one = "01 00000001";
+        let guid = "0".repeat(128);
+        let object = format!("{bl80} {bl80} 00 00000000 00000000 10111110 00000100");
+        let assembly = format!("{object} {object} {zero} {zero} {zero} {zero}");
+        let station = format!("{zero} {guid} {zero} {zero} {zero} {zero} {assembly} {zero} 01 00010011");
+        let region = format!(
+            "0 {guid} {zero} {zero} {zero} {zero} {assembly}
+             {zero} 01 00 {zero} {zero} {zero} {zero} {zero} {zero}
+             {guid} {zero} {zero} {zero} {zero} {zero} 000 {one}"
+        );
+        let baseline = format!("{station} {region} 0 {guid} {one} {one} {one} {zero} 01 {zero} 01 0");
+        let s = format!(
+            "{bl80} {zero} {bl80} {bl80} {zero} {zero} {zero} 0000 00000000
+             00 {guid} 00 01010010 {one} 00 {zero} {zero} {zero} {zero} {zero}
+             01 00100000 01001000 00010000 0 000001 {one}
+             {baseline} {transition} {one} {one} {baseline} 1 {zero} 0 {guid}"
+        );
+        let data = bits_of(&s);
+        let end = s.bytes().filter(|b| matches!(b, b'0' | b'1')).count();
+        walk(&mut Bits::new(&data, 0, end))
+    }
+
+    #[test]
+    fn reads_extended_built_baseline_transition() {
+        let guid = "0".repeat(128);
+        let common = two_built_baselines(&format!("1 10 0 {guid} 10")).unwrap();
+        let compact = two_built_baselines(&format!("1 01 00000010 0 {guid} 10")).unwrap();
+        assert_eq!(common.groups, compact.groups);
+        assert_eq!(common.definition, compact.definition);
+    }
+
+    #[test]
+    fn reads_built_baseline_transition_with_additional_ids() {
+        let guid = "0".repeat(128);
+        let first = two_built_baselines(&format!("1 10 0 {guid} 10")).unwrap();
+        let extended = two_built_baselines(&format!(
+            "1 01 00000010 1 {guid} 01 00000010 {guid} 00 {guid} 10 {guid}"
+        )).unwrap();
+        assert_eq!(first.groups, extended.groups);
+        assert_eq!(first.definition, extended.definition);
+        assert!(two_built_baselines(&format!(
+            "1 01 00000010 1 {guid} 01 00000010 {guid} 11 {guid} 10 {guid}"
+        )).is_none());
     }
 
     #[test]

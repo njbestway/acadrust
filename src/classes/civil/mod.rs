@@ -405,7 +405,8 @@ impl ArchEntityData {
     /// records this crate writes keep the name
     /// right after the texts, so it is read there as a fallback. A record
     /// whose definitions this grammar does not read names `None` — its
-    /// text boundary is unknown.
+    /// text boundary is unknown. A compact TIN data reference can supply its
+    /// local name when both DWG filenames and the source name agree.
     pub fn surface_name(&self) -> Option<String> {
         let grid = match self.civil_kind() {
             Some(CivilKind::TinSurface) => false,
@@ -413,6 +414,12 @@ impl ArchEntityData {
             _ => return None,
         };
         let (data, start, end) = self.main_stream()?;
+        let strings = self.decode().strings;
+        if !grid {
+            if let Some(name) = tin::compact_reference_name(&strings) {
+                return Some(name.to_owned());
+            }
+        }
         let found = if grid {
             let mut bits = bits::Bits::new(data, tin::definitions_at(data, start, end)?, end);
             Some(grid::definitions(&mut bits)?)
@@ -426,7 +433,6 @@ impl ArchEntityData {
                 Some(_) => return None,
             },
         };
-        let strings = self.decode().strings;
         // The stream ends with the name, the description and one empty
         // text; without a created-by name it runs exactly that long (the
         // records this crate writes and the application's own surfaces made
@@ -1789,20 +1795,22 @@ impl ArchEntityData {
         subassembly::assembly_layout(data, start, end, &handles)
     }
 
-    /// Feature lines of a Civil 3D corridor per baseline, each grouped by
-    /// point code in the order of the corridor's code list.
+    /// Feature lines per baseline aligned to the corridor's point-code
+    /// catalog. Groups for codes the baseline does not use are empty.
+    /// Returns empty when the stored code association cannot be verified.
     pub fn corridor_baselines(&self) -> Vec<Vec<Vec<Vec<(f64, crate::types::Vector3)>>>> {
         if self.civil_kind() != Some(CivilKind::Corridor) {
             return Vec::new();
         }
         self.main_stream()
-            .map(|(data, start, end)| corridor::baselines(data, start, end))
+            .and_then(|(data, start, end)| corridor::aligned_baselines(data, start, end, || {
+                super::arch::decode::open_entity(self).ok()
+            }))
             .unwrap_or_default()
     }
 
-    /// The point codes a corridor draws feature lines for, in the order of
-    /// [`Self::corridor_baselines`]' groups; empty when the record is not
-    /// read.
+    /// The corridor-wide point-code catalog. A baseline can use a subset
+    /// of these codes. The catalog is empty when the record cannot be read.
     pub fn corridor_point_codes(&self) -> Vec<String> {
         if self.civil_kind() != Some(CivilKind::Corridor) {
             return Vec::new();
@@ -1826,9 +1834,8 @@ impl ArchEntityData {
         corridor::definition(data, start, end, &strings, &refs)
     }
 
-    /// Feature lines of a Civil 3D corridor grouped by point code, in the
-    /// order of the corridor's code list (the feature line styles its body
-    /// references follow the same order).
+    /// Feature-line groups of each Civil 3D corridor baseline, concatenated
+    /// in their stored order.
     pub fn corridor_feature_line_groups(&self) -> Vec<Vec<Vec<(f64, crate::types::Vector3)>>> {
         if self.civil_kind() != Some(CivilKind::Corridor) {
             return Vec::new();
