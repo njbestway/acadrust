@@ -700,6 +700,12 @@ pub struct HeaderVariables {
     pub paper_ucs_ortho_view: i16,
     /// PUCSBASE - name of the UCS the paper space orthographic origins are relative to
     pub paper_ucs_base: String,
+    /// UCSNAME (MSPACE) - handle of the UCS record `model_space_ucs_name` names.
+    /// A DWG stores this handle; the DWG writer sets it from the name.
+    pub model_space_ucs_handle: Handle,
+    /// UCSNAME (PSPACE) - handle of the UCS record `paper_space_ucs_name` names.
+    /// A DWG stores this handle; the DWG writer sets it from the name.
+    pub paper_space_ucs_handle: Handle,
 
     // ==================== Handles/References ====================
     /// HANDSEED - Next available handle
@@ -1131,6 +1137,8 @@ impl Default for HeaderVariables {
             paper_ucs_ortho_ref: Handle::NULL,
             paper_ucs_ortho_view: 0,
             paper_ucs_base: String::new(),
+            model_space_ucs_handle: Handle::NULL,
+            paper_space_ucs_handle: Handle::NULL,
 
             // Handles
             handle_seed: 1,
@@ -2084,7 +2092,7 @@ impl CadDocument {
         mleaderstyle_std.text_style_handle = Some(self.header.current_text_style_handle);
         self.objects.insert(
             mleaderstyle_std_handle,
-            ObjectType::MultiLeaderStyle(mleaderstyle_std),
+            ObjectType::MultiLeaderStyle(Box::new(mleaderstyle_std)),
         );
 
         // -- ACAD_TABLESTYLE dictionary (contains "Standard") --
@@ -2104,7 +2112,7 @@ impl CadDocument {
         tablestyle_std.set_all_text_styles("Standard", Some(self.header.current_text_style_handle));
         self.objects.insert(
             tablestyle_std_handle,
-            ObjectType::TableStyle(tablestyle_std),
+            ObjectType::TableStyle(Box::new(tablestyle_std)),
         );
 
         // -- ACAD_LAYOUT dictionary (Model + Layout1) --
@@ -2125,7 +2133,7 @@ impl CadDocument {
         model_layout.flags = 1; // model space
         model_layout.block_record = self.header.model_space_block_handle;
         self.objects
-            .insert(model_layout_handle, ObjectType::Layout(model_layout));
+            .insert(model_layout_handle, ObjectType::Layout(Box::new(model_layout)));
 
         // -- Layout: Layout1 (paper space) --
         let mut paper_layout = crate::objects::Layout::new("Layout1");
@@ -2136,7 +2144,7 @@ impl CadDocument {
         paper_layout.block_record = self.header.paper_space_block_handle;
 
         self.objects
-            .insert(paper_layout_handle, ObjectType::Layout(paper_layout));
+            .insert(paper_layout_handle, ObjectType::Layout(Box::new(paper_layout)));
 
         // -- ACAD_PLOTSETTINGS dictionary (empty) --
         let mut plotsettings_dict = crate::objects::Dictionary::new();
@@ -3082,14 +3090,14 @@ impl CadDocument {
 
         let boolean_id = highest + 1;
         let base = SolidHistoryNodeBase::new(boolean_id);
-        let step = SolidHistoryOperation::Boolean(SolidHistoryBoolean {
+        let step = SolidHistoryOperation::Boolean(Box::new(SolidHistoryBoolean {
             base,
             operation_major: 1,
             operation,
             first_operand: target_active_id,
             second_operand: tool_active_id?,
             ..SolidHistoryBoolean::default()
-        });
+        }));
         let (dxf_name, cpp_class_name) = step.class_names()?;
         if !self.classes.contains(dxf_name) {
             self.classes
@@ -4087,7 +4095,7 @@ impl CadDocument {
 
         // Store the Layout object
         self.objects
-            .insert(layout_handle, ObjectType::Layout(layout));
+            .insert(layout_handle, ObjectType::Layout(Box::new(layout)));
 
         Ok(layout_handle)
     }
@@ -4232,7 +4240,7 @@ impl CadDocument {
         if let Some(record) = self.block_records.iter_mut().find(|r| r.handle == model) {
             record.layout = handle;
         }
-        self.objects.insert(handle, ObjectType::Layout(layout));
+        self.objects.insert(handle, ObjectType::Layout(Box::new(layout)));
     }
 
     /// Complete the root dictionary's `ACAD_LAYOUT` registration.

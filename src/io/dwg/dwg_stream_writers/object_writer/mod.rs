@@ -372,6 +372,10 @@ impl<'a> DwgObjectWriter<'a> {
                 for a in &i.attributes { s.insert(a.common.handle.value()); }
                 if let Some(h) = i.seqend_handle { s.insert(h.value()); }
             }
+            if let EntityType::Polyline2D(p) = e {
+                s.extend(p.vertices.iter().map(|v| v.handle.value()));
+                if let Some(h) = p.seqend_handle { s.insert(h.value()); }
+            }
         }
         for (h, object) in &document.objects {
             if !document.is_orphan_dimension_association(object) {
@@ -2926,14 +2930,14 @@ mod registered_class_proxy_tests {
             .unwrap();
         doc.objects.insert(
             OBJECT,
-            ObjectType::RegisteredClass(RegisteredClassObject {
+            ObjectType::RegisteredClass(Box::new(RegisteredClassObject {
                 handle: OBJECT,
                 owner: doc.header.named_objects_dict_handle,
                 dxf_name: OBJECT_CLASS.0.to_string(),
                 cpp_class_name: OBJECT_CLASS.1.to_string(),
                 properties: properties(),
                 ..Default::default()
-            }),
+            })),
         );
         (doc, entity)
     }

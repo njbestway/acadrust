@@ -70,11 +70,13 @@ impl DwgWriter {
         }
         let mut prepared = crate::io::loft_parameters::prepared(document);
         prepare_surface_classes(&mut prepared);
+        prepare_map_image_class(&mut prepared);
         prepare_unique_seqends(&mut prepared);
         prepare_database_references(&mut prepared);
         prepare_table_keys(&mut prepared);
         prepare_active_viewport_elevation(&mut prepared);
         prepare_roundtrip_records(&mut prepared);
+        solid_history::fold(&mut prepared);
         prepare_plot_style_name_dictionary(&mut prepared);
         // R2010+ style records own their starting table; older ones keep it
         // in the extension dictionary.
@@ -168,11 +170,13 @@ impl DwgWriter {
         validate_version(document.version)?;
         let mut prepared = crate::io::loft_parameters::prepared(document);
         prepare_surface_classes(&mut prepared);
+        prepare_map_image_class(&mut prepared);
         prepare_unique_seqends(&mut prepared);
         prepare_database_references(&mut prepared);
         prepare_table_keys(&mut prepared);
         prepare_active_viewport_elevation(&mut prepared);
         prepare_roundtrip_records(&mut prepared);
+        solid_history::fold(&mut prepared);
         prepare_plot_style_name_dictionary(&mut prepared);
         // R2010+ style records own their starting table; older ones keep it
         // in the extension dictionary.
@@ -933,6 +937,32 @@ fn prepare_surface_classes(document: &mut std::borrow::Cow<'_, CadDocument>) {
     }
 }
 
+/// The crate models GEOMAPIMAGE as a class object and writes it as an object
+/// record, while the class is declared an entity. A reader goes by that flag,
+/// so on the output copy of a drawing that holds such an object the class says
+/// object, or the record is read as an entity and the map is lost.
+fn prepare_map_image_class(document: &mut std::borrow::Cow<'_, CadDocument>) {
+    use crate::objects::{ClassObject, ClassObjectData, ObjectType};
+
+    if !document.objects.values().any(|object| {
+        matches!(
+            object,
+            ObjectType::ClassObject(ClassObject {
+                data: ClassObjectData::GeoMapImage(_),
+                ..
+            })
+        )
+    }) {
+        return;
+    }
+    let classes = &mut document.to_mut().classes;
+    classes.ensure_default("GEOMAPIMAGE");
+    if let Some(class) = classes.get_mut_by_name("GEOMAPIMAGE") {
+        class.is_an_entity = false;
+        class.item_class_id = 499;
+    }
+}
+
 /// An INSERT's SEQEND is written under a handle no other record of the drawing has.
 /// A block reference copied within or between drawings keeps the SEQEND handle it had (the
 /// copy paths renew its ATTRIB handles only), so two records were written under one handle:
@@ -978,23 +1008,35 @@ fn prepare_unique_seqends(document: &mut std::borrow::Cow<'_, CadDocument>) {
             _ => {}
         }
     }
+    let mut claims = |h: Handle| h.is_null() || used.insert(h.value());
     let clashes: Vec<Handle> = doc
         .entities()
-        .filter_map(|e| match e {
-            EntityType::Insert(i) => i
-                .seqend_handle
-                .filter(|h| !h.is_null() && !used.insert(h.value()))
-                .map(|_| i.common.handle),
-            _ => None,
+        .filter(|e| match e {
+            EntityType::Insert(i) => i.seqend_handle.is_some_and(|h| !claims(h)),
+            // A copied heavy 2D polyline keeps its source's VERTEX and SEQEND handles.
+            EntityType::Polyline2D(p) => {
+                let vertices = p.vertices.iter().filter(|v| !claims(v.handle)).count();
+                let seqend = p.seqend_handle.is_some_and(|h| !claims(h));
+                vertices > 0 || seqend
+            }
+            _ => false,
         })
+        .map(|e| e.common().handle)
         .collect();
     if clashes.is_empty() {
         return;
     }
     let output = document.to_mut();
     for handle in clashes {
-        if let Some(EntityType::Insert(i)) = output.get_entity_mut(handle) {
-            i.seqend_handle = None;
+        match output.get_entity_mut(handle) {
+            Some(EntityType::Insert(i)) => i.seqend_handle = None,
+            Some(EntityType::Polyline2D(p)) => {
+                for v in &mut p.vertices {
+                    v.handle = Handle::NULL;
+                }
+                p.seqend_handle = None;
+            }
+            _ => {}
         }
     }
 }
@@ -1074,7 +1116,11 @@ fn prepare_roundtrip_records(document: &mut std::borrow::Cow<'_, CadDocument>) {
     let mut drops: Vec<(Handle, Handle, String, bool)> = Vec::new();
     for (handle, object) in &document.objects {
         let roundtrip_owner = match object {
-            ObjectType::VisualStyle(style) => style.properties.len() >= 58,
+            // Only a record the style's values were restored from stands in
+            // for them; one beside values the style holds itself is kept.
+            ObjectType::VisualStyle(style) => {
+                style.properties.len() >= 58 && style.restored_from_roundtrip
+            }
             ObjectType::TableStyle(style) => !style.modern_overrides.is_empty(),
             _ => false,
         };
@@ -1372,6 +1418,9 @@ fn add_missing_classes(document: &mut CadDocument) {
     }
 }
 
+mod down_level;
+mod solid_history;
+
 /// Bring a document into shape for a version older than the one it came from.
 ///
 /// R14 and older expect a VxTable record per viewport. Style dictionaries are
@@ -1434,13 +1483,18 @@ fn prepare_legacy_document(document: &mut CadDocument) {
         });
     }
 
+    let mut removed = Vec::new();
     for handle in obsolete {
         if let Some(ObjectType::Dictionary(dictionary)) = document.objects.remove(&handle) {
+            removed.push(handle);
             for (_, child) in dictionary.entries {
                 document.objects.remove(&child);
+                removed.push(child);
             }
         }
     }
+    removed.extend(down_level::drop_suns(document));
+    down_level::drop_owned(document, removed);
 
     // A pre-R2010 MLEADERSTYLE names its record version in ACAD_MLEADERVER
     // xdata (1070 = 2), as AutoCAD and ZWCAD write it. ZWCAD 2025 drops an
@@ -1868,6 +1922,24 @@ fn prepare_header(
         if !ucs_valid(h.ucs_ortho_ref) {
             h.ucs_ortho_ref = Handle::NULL;
         }
+    }
+
+    // ── Current named UCS (UCSNAME) from its name ──
+    // The document keeps the model and paper space UCS by name ($UCSNAME,
+    // $PUCSNAME); a DWG stores the UCS record's handle, null when unnamed.
+    {
+        let named_ucs = |name: &str| -> Handle {
+            if name.is_empty() {
+                return Handle::NULL;
+            }
+            document
+                .ucss
+                .get(name)
+                .map(|u| u.handle)
+                .unwrap_or(Handle::NULL)
+        };
+        h.model_space_ucs_handle = named_ucs(&h.model_space_ucs_name);
+        h.paper_space_ucs_handle = named_ucs(&h.paper_space_ucs_name);
     }
 
     // ── Resolve and validate dim linetype handles against actual linetypes ──
@@ -3106,10 +3178,10 @@ mod tests {
         history.handle = doc.allocate_handle();
         let handle = history.handle;
         history.data = DynamicBlockData::SolidHistoryNode(SolidHistoryOperation::Extrusion(
-            SolidHistorySweep {
+            Box::new(SolidHistorySweep {
                 direction: Vector3::UNIT_Z,
                 ..Default::default()
-            },
+            }),
         ));
         doc.objects
             .insert(handle, ObjectType::DynamicBlock(history));
@@ -4195,7 +4267,7 @@ mod tests {
                 owner,
                 dxf_name: "ASSOC2DCONSTRAINTGROUP".to_string(),
                 cpp_class_name: "AcDbAssoc2dConstraintGroup".to_string(),
-                data: AssociativeData::ConstraintGroup(Assoc2dConstraintGroup {
+                data: AssociativeData::ConstraintGroup(Box::new(Assoc2dConstraintGroup {
                     action: AssocAction {
                         class_version: 2,
                         ..Default::default()
@@ -4220,7 +4292,7 @@ mod tests {
                         },
                     ],
                     ..Default::default()
-                }),
+                })),
                 ..Default::default()
             }),
         );
@@ -4301,5 +4373,79 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// A 2010+ document with one visual style whose property bag is
+    /// `properties` and whose extension dictionary holds an RTVS round-trip
+    /// record under `ACAD_XREC_ROUNDTRIP`. Returns the document, the style
+    /// and the record.
+    fn visual_style_with_roundtrip_record(
+        properties: Vec<crate::objects::VisualStyleProperty>,
+    ) -> (CadDocument, Handle, Handle) {
+        use crate::objects::{ObjectType, VisualStyle, XRecordEntry, XRecordValue};
+        let mut doc = CadDocument::new();
+        doc.version = DxfVersion::AC1032;
+        let mut style = VisualStyle::new();
+        style.handle = doc.allocate_handle();
+        style.owner = doc.header.named_objects_dict_handle;
+        style.properties = properties;
+        let handle = style.handle;
+        doc.objects.insert(handle, ObjectType::VisualStyle(style));
+        let record = doc.ensure_xrecord(handle, "ACAD_XREC_ROUNDTRIP");
+        let dictionary = doc.extension_dictionary_handle(handle);
+        assert!(dictionary.is_some());
+        if let Some(ObjectType::VisualStyle(style)) = doc.objects.get_mut(&handle) {
+            style.xdictionary_handle = dictionary;
+        }
+        match doc.objects.get_mut(&record) {
+            Some(ObjectType::XRecord(xrecord)) => {
+                xrecord.entries = vec![
+                    XRecordEntry::new(102, XRecordValue::String("RTVSPropertyOp0".to_string())),
+                    XRecordEntry::new(70, XRecordValue::Int16(1)),
+                ];
+            }
+            other => panic!("no round-trip record: {other:?}"),
+        }
+        (doc, handle, record)
+    }
+
+    #[test]
+    fn visual_style_roundtrip_record_of_a_style_with_its_own_values_is_kept() {
+        // A style that holds its 2010+ property bag itself (as one read from a
+        // 2010+ file does) next to a round-trip record the file holds: the
+        // record is the file's own data, not a stand-in for the bag.
+        let style = crate::objects::VisualStyle::new();
+        let mut properties = style.core_properties();
+        properties.extend(style.extended_properties());
+        assert!(properties.len() >= 58);
+        let (doc, _, record) = visual_style_with_roundtrip_record(properties);
+        let mut prepared = std::borrow::Cow::Borrowed(&doc);
+        prepare_roundtrip_records(&mut prepared);
+        assert!(
+            prepared.objects.contains_key(&record),
+            "the round-trip record was dropped"
+        );
+    }
+
+    #[test]
+    fn visual_style_roundtrip_record_the_values_were_restored_from_is_folded() {
+        // A pre-2010 style (24 properties) whose 2010+ values come from its
+        // round-trip record: a 2010+ write holds them in the style itself, so
+        // the record is folded away.
+        use crate::objects::ObjectType;
+        let style = crate::objects::VisualStyle::new();
+        let properties: Vec<_> = style.core_properties().into_iter().take(24).collect();
+        let (mut doc, handle, record) = visual_style_with_roundtrip_record(properties);
+        crate::objects::restore_visual_style_roundtrip(&mut doc);
+        match doc.objects.get(&handle) {
+            Some(ObjectType::VisualStyle(style)) => assert!(style.properties.len() >= 58),
+            other => panic!("no visual style: {other:?}"),
+        }
+        let mut prepared = std::borrow::Cow::Borrowed(&doc);
+        prepare_roundtrip_records(&mut prepared);
+        assert!(
+            !prepared.objects.contains_key(&record),
+            "the round-trip record was kept"
+        );
     }
 }

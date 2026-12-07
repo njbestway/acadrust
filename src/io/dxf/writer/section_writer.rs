@@ -344,18 +344,8 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
         set.insert(document.ucss.handle());
         set.insert(document.block_records.handle());
         self.root_dict_handle = Self::find_root_dict_handle(&document.objects);
-        self.normal_plotstyle_handle = document
-            .objects
-            .values()
-            .find_map(|object| {
-                if let ObjectType::DictionaryWithDefault(dict) = object {
-                    if dict.entries.iter().any(|(name, _)| name == "Normal") {
-                        return dict.default_handle.into();
-                    }
-                }
-                None
-            })
-            .unwrap_or(Handle::NULL);
+        self.normal_plotstyle_handle =
+            Self::normal_plotstyle_handle(&document.objects, self.root_dict_handle);
         self.valid_handles = set;
         // Store ByLayer/ByBlock linetype handles for use as default in MLeader etc.
         if let Some(lt) = document.line_types.get("ByLayer") {
@@ -972,6 +962,12 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
 
         // === UCS ===
         self.write_header_variable("$UNITMODE", |w| w.write_i16(70, hdr.unit_mode))?;
+        // A named UCS by its name; the world (unnamed) UCS has none.
+        if !hdr.model_space_ucs_name.is_empty() {
+            self.write_header_variable("$UCSNAME", |w| {
+                w.write_string(2, &hdr.model_space_ucs_name)
+            })?;
+        }
         self.write_header_variable("$UCSORG", |w| {
             let v = &hdr.model_space_ucs_origin;
             w.write_double(10, v.x)?;
@@ -990,6 +986,23 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
             w.write_double(20, v.y)?;
             w.write_double(30, v.z)
         })?;
+        // The paper space UCS.
+        if !hdr.paper_space_ucs_name.is_empty() {
+            self.write_header_variable("$PUCSNAME", |w| {
+                w.write_string(2, &hdr.paper_space_ucs_name)
+            })?;
+        }
+        for (name, v) in [
+            ("$PUCSORG", &hdr.paper_space_ucs_origin),
+            ("$PUCSXDIR", &hdr.paper_space_ucs_x_axis),
+            ("$PUCSYDIR", &hdr.paper_space_ucs_y_axis),
+        ] {
+            self.write_header_variable(name, |w| {
+                w.write_double(10, v.x)?;
+                w.write_double(20, v.y)?;
+                w.write_double(30, v.z)
+            })?;
+        }
 
         self.writer.write_section_end()?;
         Ok(())
@@ -1483,6 +1496,14 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
             if !plotstyle_handle.is_null() {
                 self.writer.write_handle(390, plotstyle_handle)?;
             }
+        }
+
+        // R2007+ material (hard pointer), after the plot style as AutoCAD writes it.
+        if self.dxf_version >= DxfVersion::AC1021
+            && !layer.material.is_null()
+            && document.objects.contains_key(&layer.material)
+        {
+            self.writer.write_handle(347, layer.material)?;
         }
 
         // Plot flag (code 290 is Bool type - single byte in binary)
@@ -4470,7 +4491,11 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
 
         // Write vertices with proper subclass markers
         for vertex in polyline.vertices.iter() {
-            let vertex_handle = self.allocate_handle();
+            let vertex_handle = if vertex.handle.is_null() {
+                self.allocate_handle()
+            } else {
+                vertex.handle
+            };
             self.writer.write_entity_type("VERTEX")?;
             self.writer.write_handle(5, vertex_handle)?;
             self.writer.write_handle(330, polyline_handle)?;
@@ -4498,7 +4523,10 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
         }
 
         // Write SEQEND
-        let seqend_handle = self.allocate_handle();
+        let seqend_handle = polyline
+            .seqend_handle
+            .filter(|h| !h.is_null())
+            .unwrap_or_else(|| self.allocate_handle());
         self.writer.write_entity_type("SEQEND")?;
         self.writer.write_handle(5, seqend_handle)?;
         self.writer.write_handle(330, polyline_handle)?;
@@ -4758,18 +4786,9 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
     }
 
     fn write_mtext_value(&mut self, value: &str) -> Result<()> {
-        // DXF text format is line-based, so literal \n / \r in the value would
-        // corrupt the file.  Replace them with the MText paragraph mark \P.
-        let sanitized;
-        let text: &str = if value.contains('\n') || value.contains('\r') {
-            sanitized = value
-                .replace("\r\n", "\\P")
-                .replace('\r', "\\P")
-                .replace('\n', "\\P");
-            &sanitized
-        } else {
-            value
-        };
+        // Line breaks are encoded by the stream writer (^J/^M in ASCII DXF,
+        // raw bytes in binary DXF).
+        let text = value;
         if text.len() > 250 {
             // Split into chunks at char boundaries
             let mut remaining = text;
@@ -5181,31 +5200,27 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
         Ok(())
     }
 
+    /// MPOLYGON in the DXF reference's group order: version `70`,
+    /// elevation, extrusion, pattern name, solid-fill flag `71`, the loops,
+    /// pattern type and pattern, fill colour `63`, X direction, degenerate
+    /// loop count `99`, then the gradient groups from AC1018. MPOLYGON has no
+    /// hatch style or associativity group.
     fn write_mpolygon_dxf(&mut self, hatch: &Hatch, owner: Handle) -> Result<()> {
         self.writer.write_entity_type("MPOLYGON")?;
         self.write_common_entity_data(&hatch.common, owner)?;
         self.writer.write_subclass("AcDbMPolygon")?;
-        self.writer.write_i16(75, hatch.style as i16)?;
+        self.writer.write_i16(70, MPOLYGON_VERSION)?;
         self.writer.write_double(10, 0.0)?;
         self.writer.write_double(20, 0.0)?;
         self.writer.write_double(30, hatch.elevation)?;
         self.writer.write_point3d(210, hatch.normal)?;
         self.writer.write_string(2, &hatch.pattern.name)?;
         self.writer
-            .write_i16(70, if hatch.is_solid { 1 } else { 0 })?;
-        let effective_associative = hatch.is_associative
-            && hatch.paths.iter().any(|path| {
-                path.boundary_handles
-                    .iter()
-                    .any(|handle| *handle != Handle::NULL)
-            });
-        self.writer
-            .write_i16(71, if effective_associative { 1 } else { 0 })?;
+            .write_i16(71, if hatch.is_solid { 1 } else { 0 })?;
         self.writer.write_i32(91, hatch.paths.len() as i32)?;
         for path in &hatch.paths {
-            self.write_hatch_boundary_path(path)?;
+            self.write_mpolygon_path(path)?;
         }
-        self.writer.write_i16(75, hatch.style as i16)?;
         self.writer.write_i16(76, hatch.pattern_type as i16)?;
         if !hatch.is_solid {
             self.writer
@@ -5227,12 +5242,67 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
                 }
             }
         }
-        self.writer.write_color(62, hatch.mpolygon_hatch_color)?;
+        self.writer.write_color(63, hatch.mpolygon_hatch_color)?;
         self.writer.write_double(11, hatch.mpolygon_x_direction.x)?;
         self.writer.write_double(21, hatch.mpolygon_x_direction.y)?;
         // Invalid loops are not written to DXF.
         self.writer.write_i32(99, 0)?;
-        self.write_hatch_gradient(hatch)?;
+        if self.dxf_version >= DxfVersion::AC1018 {
+            self.write_mpolygon_gradient(hatch)?;
+        }
+        Ok(())
+    }
+
+    /// One MPOLYGON loop. A polyline loop writes its closed flag (`73`)
+    /// before its bulge flag (`72`) and has no source objects; any other loop
+    /// is written as a hatch's.
+    fn write_mpolygon_path(&mut self, path: &BoundaryPath) -> Result<()> {
+        let [BoundaryEdge::Polyline(polyline)] = path.edges.as_slice() else {
+            return self.write_hatch_boundary_path(path);
+        };
+        if !path.flags.is_polyline() {
+            return self.write_hatch_boundary_path(path);
+        }
+        let has_bulge = polyline.has_bulge();
+        self.writer
+            .write_i32(92, get_boundary_path_bits(&path.flags) as i32)?;
+        self.writer
+            .write_i16(73, if polyline.is_closed { 1 } else { 0 })?;
+        self.writer.write_i16(72, if has_bulge { 1 } else { 0 })?;
+        self.writer.write_i32(93, polyline.vertices.len() as i32)?;
+        for vertex in &polyline.vertices {
+            self.writer.write_double(10, vertex.x)?;
+            self.writer.write_double(20, vertex.y)?;
+            if has_bulge {
+                // The vertex's z holds its bulge.
+                self.writer.write_double(42, vertex.z)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// MPOLYGON's gradient groups, written whether the gradient is on or
+    /// not (`450` says which).
+    fn write_mpolygon_gradient(&mut self, hatch: &Hatch) -> Result<()> {
+        let gradient = &hatch.gradient_color;
+        self.writer
+            .write_i32(450, if gradient.enabled { 1 } else { 0 })?;
+        self.writer.write_i32(451, gradient.reserved)?;
+        self.writer.write_double(460, gradient.angle)?;
+        self.writer.write_double(461, gradient.shift)?;
+        self.writer
+            .write_i32(452, if gradient.is_single_color { 1 } else { 0 })?;
+        self.writer.write_double(462, gradient.color_tint)?;
+        self.writer.write_i32(453, gradient.colors.len() as i32)?;
+        for entry in &gradient.colors {
+            self.writer.write_double(463, entry.value)?;
+            self.writer.write_color(63, entry.color)?;
+            if let Color::Rgb { r, g, b } = entry.color {
+                let rgb = ((r as i32) << 16) | ((g as i32) << 8) | b as i32;
+                self.writer.write_i32(421, rgb)?;
+            }
+        }
+        self.writer.write_string(470, &gradient.name)?;
         Ok(())
     }
 
@@ -5968,11 +6038,7 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
             Some(mtext) if multiline => mtext.value.as_str(),
             _ => value,
         };
-        // DXF is line based: a line break in the value would end the group.
-        if value.contains(['\n', '\r']) {
-            let value = value.replace("\r\n", "\\P").replace(['\r', '\n'], "\\P");
-            return self.writer.write_string(1, &value);
-        }
+        // Line breaks are encoded by the stream writer (^J/^M in ASCII DXF).
         self.writer.write_string(1, value)
     }
 
@@ -7922,6 +7988,33 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
         best
     }
 
+    /// The Normal plot style: the default record of the NOD's
+    /// ACAD_PLOTSTYLENAME dictionary. Files written by other programs may
+    /// also carry a second dictionary with default holding a Normal record (a
+    /// stray ACDBDICTIONARYWDFLT NOD entry), so the dictionary is looked up
+    /// by name: scanning the object map follows HashMap order and picks a
+    /// different record from run to run. Without an ACAD_PLOTSTYLENAME
+    /// dictionary with default there is no record to point at.
+    fn normal_plotstyle_handle(
+        objects: &std::collections::HashMap<Handle, ObjectType>,
+        root_dict_handle: Handle,
+    ) -> Handle {
+        let Some(ObjectType::Dictionary(root)) = objects.get(&root_dict_handle) else {
+            return Handle::NULL;
+        };
+        let Some(plot_style_names) = root.get("ACAD_PLOTSTYLENAME") else {
+            return Handle::NULL;
+        };
+        match objects.get(&plot_style_names) {
+            Some(ObjectType::DictionaryWithDefault(dict))
+                if dict.entries.iter().any(|(name, _)| name == "Normal") =>
+            {
+                dict.default_handle
+            }
+            _ => Handle::NULL,
+        }
+    }
+
     fn write_dictionary(&mut self, dict: &Dictionary, document: &CadDocument) -> Result<()> {
         let objects = &document.objects;
         self.writer.write_string(0, "DICTIONARY")?;
@@ -7970,7 +8063,10 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
         self.writer.write_subclass("AcDbDictionary")?;
         self.writer
             .write_byte(280, if dict.hard_owner { 1 } else { 0 })?;
-        self.writer.write_byte(281, dict.duplicate_cloning as u8)?;
+        // The cloning flag is new in R2000: R13/R14 have no group for it.
+        if self.dxf_version >= DxfVersion::AC1015 {
+            self.writer.write_byte(281, dict.duplicate_cloning as u8)?;
+        }
 
         for (key, handle) in &dict.entries {
             // Skip entries pointing to objects that don't exist in the document,
@@ -9027,7 +9123,8 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
                 }
             }
             ObjectContextKind::MLeader(context) => {
-                self.writer.write_subclass("AcDbMLeaderObjectContextData")?;
+                // No AcDbMLeaderObjectContextData marker, as for TEXT and
+                // MTEXT: the fields follow the scale handle directly.
                 self.write_mleader_context_data(context)?;
             }
             ObjectContextKind::MTextAttribute(value) => {
@@ -9086,7 +9183,8 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
                 location,
                 horizontal_direction,
             } => {
-                self.writer.write_subclass("AcDbFcfObjectContextData")?;
+                // No AcDbFcfObjectContextData marker, as for TEXT and MTEXT:
+                // the fields follow the scale handle directly.
                 self.writer.write_point3d(10, *location)?;
                 self.writer.write_point3d(11, *horizontal_direction)?;
             }
@@ -9379,6 +9477,22 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
             "BYLAYER" | "BYBLOCK" | "GLOBAL"
         ) {
             self.writer.write_i16(72, obj.diffuse_map.source as i16)?;
+            // AutoCAD keeps a built-in material's map matrices that are not
+            // the identity (its Global material has 43, 49, 142 and 144).
+            for (map, code) in [
+                (&obj.diffuse_map, 43),
+                (&obj.specular_map, 47),
+                (&obj.reflection_map, 49),
+                (&obj.opacity_map, 142),
+                (&obj.bump_map, 144),
+                (&obj.refraction_map, 147),
+            ] {
+                if map.transform != MaterialMap::default().transform {
+                    for item in map.transform {
+                        self.writer.write_double(code, item)?;
+                    }
+                }
+            }
             self.writer.write_i32(94, obj.channel_flags)?;
             return Ok(());
         }
@@ -9963,8 +10077,11 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
         self.writer.write_subclass("AcDbDictionary")?;
         // BricsCAD's own DXF export does not write the hard-owner flag (280)
         // for ACDBDICTIONARYWDFLT records; emitting it makes BricsCAD's
-        // audit reject the plot style references (issue #51).
-        self.writer.write_i16(281, obj.duplicate_cloning)?;
+        // audit reject the plot style references (issue #51). The cloning
+        // flag is new in R2000.
+        if self.dxf_version >= DxfVersion::AC1015 {
+            self.writer.write_i16(281, obj.duplicate_cloning)?;
+        }
         for (key, handle) in &obj.entries {
             if !objects.contains_key(handle) {
                 continue;
@@ -10292,11 +10409,13 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
         Ok(())
     }
 
+    /// The fields of a standalone multileader annotation context. Unlike the
+    /// context inside a MULTILEADER entity, they are not wrapped in
+    /// `300 CONTEXT_DATA{` / `301 }`: they follow the object's scale handle.
     fn write_mleader_context_data(
         &mut self,
         ctx: &crate::entities::multileader::MultiLeaderAnnotContext,
     ) -> Result<()> {
-        self.writer.write_string(300, "CONTEXT_DATA{")?;
         self.writer.write_double(40, ctx.scale_factor)?;
         self.writer.write_point3d(10, ctx.content_base_point)?;
         self.writer.write_double(41, ctx.text_height)?;
@@ -10385,14 +10504,14 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
                 self.writer.write_i32(91, line.index)?;
                 self.writer.write_i16(170, line.path_type as i16)?;
                 self.write_color_i32(92, line.line_color)?;
-                if let Some(handle) = line.line_type_handle {
-                    self.writer.write_handle(340, handle)?;
-                }
+                // As in the MULTILEADER entity: 340 and 341 are always
+                // written, as 0 when the line has none.
+                self.writer
+                    .write_handle(340, line.line_type_handle.unwrap_or(Handle::NULL))?;
                 self.writer.write_i16(171, line.line_weight.value())?;
                 self.writer.write_double(40, line.arrowhead_size)?;
-                if let Some(handle) = line.arrowhead_handle {
-                    self.writer.write_handle(341, handle)?;
-                }
+                self.writer
+                    .write_handle(341, line.arrowhead_handle.unwrap_or(Handle::NULL))?;
                 self.writer
                     .write_i32(93, line.override_flags.bits() as i32)?;
                 self.writer.write_string(305, "}")?;
@@ -10409,7 +10528,6 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
                 .write_i16(272, ctx.text_bottom_attachment as i16)?;
             self.writer.write_i16(273, ctx.text_top_attachment as i16)?;
         }
-        self.writer.write_string(301, "}")?;
         Ok(())
     }
 
@@ -11395,6 +11513,16 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
         Ok(())
     }
 
+    /// Closes a table value. Only the AC1021+ value form ends with
+    /// `ACVALUE_END`; before AC1021 a value ends at its last group, and
+    /// readers reject the marker there.
+    fn write_table_value_end_dxf(&mut self) -> Result<()> {
+        if self.dxf_version >= DxfVersion::AC1021 {
+            self.writer.write_string(304, "ACVALUE_END")?;
+        }
+        Ok(())
+    }
+
     fn write_table_custom_data_dxf(&mut self, values: &[table::TableCustomData]) -> Result<()> {
         self.writer.write_string(301, "CUSTOMDATA")?;
         self.writer.write_string(1, "DATAMAP_BEGIN")?;
@@ -11403,7 +11531,7 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
             self.writer.write_string(300, &value.name)?;
             self.writer.write_string(301, "DATAMAP_VALUE")?;
             self.write_field_cell_value_dxf(&value.value)?;
-            self.writer.write_string(304, "ACVALUE_END")?;
+            self.write_table_value_end_dxf()?;
         }
         self.writer.write_string(309, "DATAMAP_END")?;
         Ok(())
@@ -11567,7 +11695,7 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
             TableCellContentType::Value => {
                 self.writer.write_string(300, "VALUE")?;
                 self.write_field_cell_value_dxf(&content.value)?;
-                self.writer.write_string(304, "ACVALUE_END")?;
+                self.write_table_value_end_dxf()?;
             }
             TableCellContentType::Field => {
                 self.writer
@@ -12865,6 +12993,9 @@ fn get_invisible_edge_bits(flags: &InvisibleEdgeFlags) -> u8 {
     }
     bits
 }
+
+/// `70` of `AcDbMPolygon`: the record's version.
+const MPOLYGON_VERSION: i16 = 1;
 
 /// Helper to extract boundary path flag bits
 fn get_boundary_path_bits(flags: &BoundaryPathFlags) -> u32 {

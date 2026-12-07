@@ -2768,6 +2768,7 @@ impl DwgDocumentBuilder {
                                         bulge: d.bulge,
                                         curve_tangent: d.tangent_dir,
                                         id: d.vertex_id,
+                                        handle: d.handle,
                                     })
                                 } else {
                                     None
@@ -2776,6 +2777,7 @@ impl DwgDocumentBuilder {
                             .collect();
                         // collect() reuses the larger pending buffer
                         e.vertices.shrink_to_fit();
+                        e.seqend_handle = pending.seqends.get(&poly_handle).copied();
                     }
                     EntityType::Polyline3D(ref mut e) => {
                         e.vertices = verts
@@ -6329,7 +6331,7 @@ impl DwgDocumentBuilder {
                         Handle::from(ps.visual_style_handle);
                     document.objects.insert(
                         Handle::from(handle),
-                        crate::objects::ObjectType::Layout(obj),
+                        crate::objects::ObjectType::Layout(Box::new(obj)),
                     );
                 }
                 OBJ_GROUP => {
@@ -6507,7 +6509,7 @@ impl DwgDocumentBuilder {
                         Handle::from(data.visual_style_handle);
                     document.objects.insert(
                         Handle::from(handle),
-                        crate::objects::ObjectType::PlotSettings(obj),
+                        crate::objects::ObjectType::PlotSettings(Box::new(obj)),
                     );
                 }
                 OBJ_MLEADERSTYLE => {
@@ -6594,7 +6596,7 @@ impl DwgDocumentBuilder {
                     obj.unknown_flag_298 = data.unknown_flag_298;
                     document.objects.insert(
                         Handle::from(handle),
-                        crate::objects::ObjectType::MultiLeaderStyle(obj),
+                        crate::objects::ObjectType::MultiLeaderStyle(Box::new(obj)),
                     );
                 }
                 OBJ_IMAGEDEF => {
@@ -6633,6 +6635,13 @@ impl DwgDocumentBuilder {
                     let mut obj = crate::objects::UnderlayDefinition::new(utype);
                     obj.handle = Handle::from(handle);
                     obj.owner_handle = owner_handle;
+                    // The underlays that use the definition.
+                    obj.reactors = non_entity_data
+                        .reactors
+                        .iter()
+                        .copied()
+                        .map(Handle::from)
+                        .collect();
                     obj.file_path = data.file_path;
                     obj.page_name = data.page_name;
                     document.objects.insert(
@@ -6837,7 +6846,7 @@ impl DwgDocumentBuilder {
                         )
                     {
                         crate::objects::ObjectType::RegisteredClass(
-                            crate::objects::RegisteredClassObject {
+                            Box::new(crate::objects::RegisteredClassObject {
                                 handle: Handle::from(handle),
                                 owner: owner_handle,
                                 reactors: non_entity_data
@@ -6857,11 +6866,11 @@ impl DwgDocumentBuilder {
                                 raw_dwg_data: None,
                                 raw_dwg_handle_bits: 0,
                                 raw_dwg_version: None,
-                            },
+                            }),
                         )
                     } else {
                         crate::objects::ObjectType::ProxyObject(
-                            crate::objects::ProxyObject {
+                            Box::new(crate::objects::ProxyObject {
                                 handle: Handle::from(handle),
                                 owner: owner_handle,
                                 reactors: non_entity_data
@@ -6888,7 +6897,7 @@ impl DwgDocumentBuilder {
                                     ),
                                 object_ids,
                                 dxf_data: Vec::new(),
-                            },
+                            }),
                         )
                     };
                     document.objects.insert(
@@ -6934,7 +6943,7 @@ impl DwgDocumentBuilder {
                         .map(Handle::from);
                     document.objects.insert(
                         Handle::from(handle),
-                        crate::objects::ObjectType::Material(obj),
+                        crate::objects::ObjectType::Material(Box::new(obj)),
                     );
                 }
                 OBJ_TABLECONTENT | OBJ_TABLETEMPLATE => {
@@ -6978,9 +6987,9 @@ impl DwgDocumentBuilder {
                     obj.table_style_handle = (style_handle != 0)
                         .then(|| Handle::from(style_handle));
                     let object = if type_code == OBJ_TABLETEMPLATE {
-                        crate::objects::ObjectType::TableTemplate(obj)
+                        crate::objects::ObjectType::TableTemplate(Box::new(obj))
                     } else {
-                        crate::objects::ObjectType::TableContent(obj)
+                        crate::objects::ObjectType::TableContent(Box::new(obj))
                     };
                     document.objects.insert(Handle::from(handle), object);
                 }
@@ -6991,7 +7000,7 @@ impl DwgDocumentBuilder {
                     obj.owner_handle = owner_handle;
                     document.objects.insert(
                         Handle::from(handle),
-                        crate::objects::ObjectType::TableStyle(obj),
+                        crate::objects::ObjectType::TableStyle(Box::new(obj)),
                     );
                 }
                 OBJ_GEODATA => {
@@ -7064,7 +7073,7 @@ impl DwgDocumentBuilder {
                     obj.civil_trailing_words = data.civil_trailing_words;
                     document.objects.insert(
                         Handle::from(handle),
-                        crate::objects::ObjectType::GeoData(obj),
+                        crate::objects::ObjectType::GeoData(Box::new(obj)),
                     );
                 }
                 OBJ_SPATIALFILTER => {
@@ -7083,7 +7092,7 @@ impl DwgDocumentBuilder {
                     obj.clip_bound_transform = matrix_from_dxf_4x3(&data.clip_bound_transform);
                     document.objects.insert(
                         Handle::from(handle),
-                        crate::objects::ObjectType::SpatialFilter(obj),
+                        crate::objects::ObjectType::SpatialFilter(Box::new(obj)),
                     );
                 }
                 OBJ_BLOCKVISIBILITYPARAMETER => {
@@ -7095,7 +7104,7 @@ impl DwgDocumentBuilder {
                         .insert(Handle::from(handle), param.clone());
                     document.objects.insert(
                         Handle::from(handle),
-                        crate::objects::ObjectType::BlockVisibilityParameter(param),
+                        crate::objects::ObjectType::BlockVisibilityParameter(Box::new(param)),
                     );
                 }
                 OBJ_BLOCKREPRESENTATIONDATA => {
@@ -7154,7 +7163,7 @@ impl DwgDocumentBuilder {
                     );
                     document.objects.insert(
                         Handle::from(handle),
-                        crate::objects::ObjectType::Field(data),
+                        crate::objects::ObjectType::Field(Box::new(data)),
                     );
                 }
                 OBJ_FIELDLIST => {
@@ -7443,7 +7452,7 @@ impl DwgDocumentBuilder {
                             document.objects.insert(
                                 Handle::from(handle),
                                 crate::objects::ObjectType::RegisteredClass(
-                                    crate::objects::RegisteredClassObject {
+                                    Box::new(crate::objects::RegisteredClassObject {
                                         handle: Handle::from(handle),
                                         owner: owner_handle,
                                         reactors: non_entity_data
@@ -7467,7 +7476,7 @@ impl DwgDocumentBuilder {
                                         raw_dwg_data: Some(reader.raw_merged_data()),
                                         raw_dwg_handle_bits: reader.get_handle_bits(),
                                         raw_dwg_version: Some(document.version),
-                                    },
+                                    }),
                                 ),
                             );
                             return;
@@ -8284,7 +8293,7 @@ impl DwgDocumentBuilder {
                         };
                         document.objects.insert(
                             Handle::from(handle),
-                            crate::objects::ObjectType::ObjectContextData(object),
+                            crate::objects::ObjectType::ObjectContextData(Box::new(object)),
                         );
                     } else {
                         // Non-modeled context leaf: still capture its annotation
