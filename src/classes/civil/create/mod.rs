@@ -84,7 +84,7 @@ pub use survey_figure::{add_survey_figure, add_survey_figure_curved, set_survey_
 pub use section_view::{add_section_view, add_section_view_group};
 pub use segment_tables::add_segment_table;
 pub use right_of_way::{add_right_of_way, RightOfWay, RowCleanup};
-pub use site::{dissolve_parcel_union, lot_line_pieces, parcel_at, remove_lot_line_piece, set_lot_line, lot_line_attachment, union_parcels, LotLinePiece, add_alignment_on_site, add_feature_line, add_lot_line, add_lot_line_with, LotLineOptions, parcel_style_choices, ParcelStyleChoices, add_parcel, add_parcel_meeting, add_parcel_without_segment, add_parcel_segment_record, add_parcel_drawn_rings, add_feature_line_vertices, feature_line_vertices, parcel_name, FeatureLineVertex, DrawnRing, add_site, set_feature_line_vertices, set_site_name, set_site_description, PARCEL_STYLE_NAME, PARCEL_NUMBER, auto_feature_line_vertices, write_feature_style_root};
+pub use site::{dissolve_parcel_union, lot_line_pieces, parcel_at, remove_lot_line_piece, set_lot_line, lot_line_attachment, union_parcels, LotLinePiece, add_alignment_on_site, add_feature_line, add_lot_line, add_lot_line_with, LotLineOptions, parcel_style_choices, ParcelStyleChoices, add_parcel, add_parcel_meeting, add_parcel_without_segment, add_parcel_segment_record, add_parcel_drawn_rings, add_feature_line_vertices, feature_line_vertices, parcel_name, FeatureLineVertex, DrawnRing, add_site, set_feature_line_vertices, set_site_name, set_site_description, site_settings, set_site_settings, SiteSettings, PARCEL_STYLE_NAME, PARCEL_NUMBER, auto_feature_line_vertices, write_feature_style_root};
 pub use stormwater::{
     add_channel, add_pond, add_underground_storage, set_pond_style, stormwater_component_versions,
     stormwater_model_context, stormwater_schema_root, StormWaterComponentContext,
@@ -104,5 +104,5 @@ pub use support::ensure_civil;
 pub use user_properties::{add_point_choice_property, add_point_property, add_point_property_classification, point_properties, set_cogo_point_property};
 pub use merge::{add_tin_surface_merged, MergeKeep};
 pub use paste::{add_tin_surface_composite, rebuild_surfaces_pasting, rebuild_tin_surface, set_tin_surface_definitions};
-pub use grid::{add_dem_grid_surface, dem_grid, add_empty_grid_surface, add_grid_volume_surface, add_tin_volume_surface};
+pub use grid::{add_dem_grid_surface, dem_grid, add_empty_grid_surface, add_grid_volume_surface, add_tin_volume_surface, add_tin_volume_surface_bounded, VolumeBoundary};
 pub use tin::{add_empty_tin_surface, add_tin_surface, add_tin_surface_boundary, add_tin_surface_breakline, add_tin_surface_copy, add_tin_surface_from_triangles, add_tin_surface_hidden, add_tin_surface_point_file, add_tin_surface_with, add_tin_surface_with_hidden, add_tin_surface_with_properties, add_tin_surface_with_crossing, command_surface_style, default_surface_style, object_layer, SurfaceProperties};
