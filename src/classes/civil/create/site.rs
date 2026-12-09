@@ -17,6 +17,9 @@ use crate::io::dwg::dwg_reference_type::DwgReferenceType;
 use crate::types::{Handle, Vector2, Vector3};
 use crate::CadDocument;
 
+mod parcel_edit;
+pub use parcel_edit::{dissolve_parcel_union, lot_line_pieces, parcel_at, remove_lot_line_piece, set_lot_line, lot_line_attachment, union_parcels, LotLinePiece};
+
 /// Root key of the node that lists the sites.
 const KEY_SITES: i32 = 2;
 /// First text id given to a written site (kept apart from the other
@@ -243,6 +246,28 @@ pub(super) struct NextIds {
     /// count word before the tail's ones is 0): the form Civil 3D 2027
     /// saved in acadrust#1012's `parcel-free-double-crossing.dwg`.
     unstyled: bool,
+    /// The edge ids the container gave its members, in member order (none
+    /// when written anew: ids 1..n), and its next free edge id: the
+    /// application does not reuse the id of a member that left (a removed
+    /// lot line, or one a removed piece opened or split).
+    edge_ids: Vec<i32>,
+    next_edge: i32,
+    /// The lot lines the layout tools attached and the next free id of
+    /// their records (see [`crate::classes::civil::LotLineAttachment`]).
+    attachments: Vec<crate::classes::civil::LotLineAttachment>,
+    attachment_next: i32,
+}
+
+/// The edge ids of `count` members: those the container gave its members,
+/// then the next free ones.
+fn member_edge_ids(next: &NextIds, count: usize) -> Vec<i32> {
+    let mut ids: Vec<i32> = next.edge_ids.iter().copied().take(count).collect();
+    let mut free = next.next_edge.max(ids.iter().max().map_or(1, |m| m + 1));
+    while ids.len() < count {
+        ids.push(free);
+        free += 1;
+    }
+    ids
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -491,9 +516,16 @@ pub(super) fn write_container_arranged(doc: &mut CadDocument, handle: Handle, si
         }
     }
     let id_of = |node: i32| if node > 0 { node_ids[node as usize - 1] } else { node };
-    let elevation_points = members.iter().map(|m| m.elevation_points.iter().filter(|x| **x).count()).sum();
-    let mut refs: Vec<Ref> = vec![hard_pointer(0); elevation_points];
-    let edge_slots = slot_order(members.len());
+    let elevation_points = members.iter().map(|m| m.elevation_points.iter().filter(|x| **x).count()).sum::<usize>();
+    let edge_ids = member_edge_ids(&next, members.len());
+    // The table's entries each keep a reference, the elevation points'
+    // and the attached lot lines' alike; each attached line's record two
+    // to the container (measured: SL2's one line `(0, 5), (C, 4), (C, 4)`
+    // before the members, FF1's two `(0, 5) x 2, (C, 4) x 4`).
+    let attached_count = next.attachments.iter().filter(|a| edge_ids.contains(&a.edge)).count();
+    let mut refs: Vec<Ref> = vec![hard_pointer(0); elevation_points + attached_count];
+    refs.extend((0..2 * attached_count).map(|_| soft_pointer(handle.value())));
+    let edge_slots = id_slot_order(&edge_ids);
     let face_slots = id_slot_order(&arrangement.face_ids);
     refs.extend(edge_slots.iter().flat_map(|e| [soft_pointer(members[*e].handle), soft_pointer(0)]));
     // The site is listed with the outside face, the parcels with theirs
@@ -525,24 +557,54 @@ pub(super) fn write_container_arranged(doc: &mut CadDocument, handle: Handle, si
                     table.push((keys[i], i, m.elevations[i]));
                 }
             }
-            let order = hash_order(table.len());
-            table.sort_by_key(|t| (order(t.0), t.0));
+            // The attached lot lines' entries (form 15) share the table.
+            let attached: Vec<&crate::classes::civil::LotLineAttachment> = next.attachments.iter().filter(|a| edge_ids.contains(&a.edge)).collect();
+            let order = hash_order(table.len() + attached.len());
+            let mut entries: Vec<(i32, Option<(usize, f64)>, Option<&crate::classes::civil::LotLineAttachment>)> = table.iter().map(|&(key, index, z)| (key, Some((index, z)), None)).collect();
+            entries.extend(attached.iter().map(|a| (a.key, None, Some(*a))));
+            entries.sort_by_key(|t| (order(t.0), t.0));
+            let next_key = next_key.max(attached.iter().map(|a| a.key + 1).max().unwrap_or(0));
             w.write_bit_long(next_key);
-            w.write_bit_long(table.len() as i32);
-            for &(key, index, z) in &table {
+            w.write_bit_long(entries.len() as i32);
+            for &(key, point, attachment) in &entries {
                 w.write_bit_long(key);
-                w.write_bit_long(21);
-                w.write_bit_double(index as f64);
-                bits(w, "10000000000101010");
+                match (point, attachment) {
+                    (Some((index, _)), _) => {
+                        w.write_bit_long(21);
+                        w.write_bit_double(index as f64);
+                        bits(w, "10000000000101010");
+                    }
+                    (None, Some(a)) => {
+                        w.write_bit_long(15);
+                        w.write_bit_double(a.index);
+                        for k in (0..17).rev() {
+                            w.write_bit(a.key_bits >> k & 1 != 0);
+                        }
+                    }
+                    (None, None) => unreachable!(),
+                }
                 for v in [key, 0, 0] {
                     w.write_bit_long(v);
                 }
-                w.write_bit_double(z);
-                w.write_bit(false);
-                w.write_bit_long(0);
+                if let Some((_, z)) = point {
+                    w.write_bit_double(z);
+                    w.write_bit(false);
+                    w.write_bit_long(0);
+                }
             }
-            w.write_bit_long(1);
-            w.write_bit_long(0);
+            // The attached lot lines' records (see
+            // [`crate::classes::civil::LotLineAttachment`]).
+            w.write_bit_long(if attached.is_empty() && next.attachment_next == 0 { 1 } else { next.attachment_next.max(attached.iter().map(|a| a.id + 1).max().unwrap_or(1)) });
+            w.write_bit_long(attached.len() as i32);
+            for a in &attached {
+                for v in [a.id, 0, a.id, super::super::topology::ATTACHED_LOT_LINE] {
+                    w.write_bit_long(v);
+                }
+                w.write_bit_double(a.angle);
+                for v in [a.key, 0, a.edge, 1] {
+                    w.write_bit_long(v);
+                }
+            }
             w.write_bit_long(0x8000_0001_u32 as i32);
             // The node records in the application's hash order: eight
             // buckets by id mod 8, each in id order.
@@ -562,8 +624,27 @@ pub(super) fn write_container_arranged(doc: &mut CadDocument, handle: Handle, si
                 bits(w, "010");
                 w.write_bit_long(ids.get(k + 1).copied().unwrap_or(0));
             }
-            w.write_bit_long(members.len() as i32 + 1);
+            w.write_bit_long(next.next_edge.max(edge_ids.iter().max().map_or(1, |m| m + 1)));
             w.write_bit_long(members.len() as i32);
+            // An attached lot line's key is listed by the member its start
+            // lies on (the frontage: after its elevation points' keys, in
+            // the order the starts come along it), and in the attached
+            // line's second closing list (measured: SL2's frontage `BL 1,
+            // BL 1`, the slide line's lists `(), (1), ()`; FF1's frontage
+            // `(1, 2)` for its two lines).
+            let mut hosted: Vec<Vec<(usize, i32)>> = vec![Vec::new(); members.len()];
+            let mut own_key: Vec<Option<i32>> = vec![None; members.len()];
+            for at in next.attachments.iter() {
+                let Some(j) = edge_ids.iter().position(|id| *id == at.edge) else { continue };
+                own_key[j] = Some(at.key);
+                let Some(start) = a.edges[j].vertices.first().map(|v| v.node) else { continue };
+                if let Some((h, k)) = a.edges.iter().enumerate().filter(|(h, _)| *h != j).find_map(|(h, e)| e.vertices.iter().position(|v| v.node == start).map(|k| (h, k))) {
+                    hosted[h].push((k, at.key));
+                }
+            }
+            for list in &mut hosted {
+                list.sort_unstable();
+            }
             for &e in &edge_slots {
                 let (m, edge, member_keys) = (&members[e], &a.edges[e], &point_keys[e]);
                 let n = edge.vertices.len();
@@ -590,7 +671,7 @@ pub(super) fn write_container_arranged(doc: &mut CadDocument, handle: Handle, si
                     flags
                 };
                 let marked = new_line.is_some() && lot_line && met_by_new[e];
-                for v in [0, e as i32 + 1, flags, n as i32, 0] {
+                for v in [0, edge_ids[e], flags, n as i32, 0] {
                     w.write_bit_long(v);
                 }
                 let last_member = e + 1 == members.len();
@@ -647,10 +728,20 @@ pub(super) fn write_container_arranged(doc: &mut CadDocument, handle: Handle, si
                         w.write_bit_long(0);
                     }
                 }
+                let keys: Vec<i32> = keys.into_iter().chain(hosted[e].iter().map(|h| h.1)).collect();
                 w.write_bit_long(keys.len() as i32);
-                for v in keys.iter().copied().chain([0, 0, 0]) {
+                for v in keys.iter().copied() {
                     w.write_bit_long(v);
                 }
+                w.write_bit_long(0);
+                match own_key[e] {
+                    Some(k) => {
+                        w.write_bit_long(1);
+                        w.write_bit_long(k);
+                    }
+                    None => w.write_bit_long(0),
+                }
+                w.write_bit_long(0);
             }
             let p = a.faces.len().saturating_sub(1) as i32;
             w.write_bit_long(a.next_face);
@@ -764,6 +855,10 @@ fn members_of(doc: &mut CadDocument, site: Handle) -> Result<(Handle, Vec<Member
         (Vec::new(), Vec::new(), Vec::new(), Vec::new(), NextIds::default())
     } else {
         let t = o.topology().ok_or_else(refused)?;
+        // Slots a removed member left (lone 2s) are not written back.
+        if !t.vacant_slots.is_empty() {
+            return Err(refused());
+        }
         // Members without points leave the outside face without entries;
         // its flags (6, or none) are kept as read.
         let pointless = t.edges.iter().all(|e| e.is_empty());
@@ -772,17 +867,19 @@ fn members_of(doc: &mut CadDocument, site: Handle) -> Result<(Handle, Vec<Member
         // A node's half-edges: the segments of the runs it lies on.
         let degree = |id: i32| t.edges.iter().map(|e| e.windows(2).filter(|w| w[0].node != w[1].node && (w[0].node == id || w[1].node == id)).count()).sum::<usize>();
         let outside_entries = t.outside_entries.iter().map(|&(n, k)| (n, k, degree(n))).collect();
-        (t.edges, t.edge_flags, t.edge_ids, t.face_ids, NextIds { node: t.next_node, key: t.next_key, edited, outside, styles: Vec::new(), gradings: Vec::new(), unstyled: false, outside_entries })
+        (t.edges, t.edge_flags, t.edge_ids, t.face_ids, NextIds { node: t.next_node, key: t.next_key, edited, outside, styles: Vec::new(), gradings: Vec::new(), unstyled: false, outside_entries, edge_ids: Vec::new(), next_edge: t.next_edge, attachments: t.attachments, attachment_next: t.attachment_next })
     };
-    let elevation_points = edges.iter().flatten().filter(|v| v.is_elevation_point()).count();
+    // The table's entries each keep a reference (elevation points and
+    // attached lot lines alike), and an attached line's record two more
+    // (to the container itself).
+    let elevation_points = edges.iter().flatten().filter(|v| v.is_elevation_point()).count() + 3 * next.attachments.len();
     let slots: Vec<u64> = refs.iter().skip(elevation_points).step_by(2).take(edges.len()).map(|r| r.0).collect();
     // The members in id order (the container lists them in hash order);
-    // the ids must run from 1.
+    // the ids need not run from 1 once members have left (a removed lot
+    // line keeps the others' ids).
     let mut order: Vec<usize> = (0..edges.len()).collect();
     order.sort_by_key(|i| edge_ids[*i]);
-    if order.iter().enumerate().any(|(k, i)| edge_ids[*i] != k as i32 + 1) {
-        return Err(refused());
-    }
+    next.edge_ids = order.iter().map(|i| edge_ids[*i]).collect();
     let handles: Vec<u64> = order.iter().map(|i| slots[*i]).collect();
     let edges: Vec<_> = order.iter().map(|i| edges[*i].clone()).collect();
     let edge_flags: Vec<i32> = order.iter().map(|i| edge_flags[*i]).collect();
@@ -976,15 +1073,16 @@ pub(super) fn join_profile(doc: &mut CadDocument, container: Handle, profile: Ha
     let site = object(doc, container).map(|o| o.owner).ok_or_else(|| invalid("the site's container is missing"))?;
     let (container, mut members, parcels, style, next) = members_of(doc, site)?;
     if let Some(i) = members.iter().position(|m| m.handle == profile.value()) {
-        return Ok(i as i32 + 1);
+        return Ok(member_edge_ids(&next, members.len())[i]);
     }
     // The profile record holds its edge id in one byte.
     if members.len() >= 255 {
         return Err(invalid("the site's container has too many members for a profile"));
     }
     members.push(Member { handle: profile.value(), path: Vec::new(), elevations: Vec::new(), elevation_points: Vec::new(), kind: MemberKind::Profile, ids: Vec::new(), read: None });
+    let id = *member_edge_ids(&next, members.len()).last().unwrap_or(&1);
     write_container(doc, container, site, &members, &parcels, style, next)?;
-    Ok(members.len() as i32)
+    Ok(id)
 }
 
 /// Adds an empty site named `name` with `description`. It takes the
@@ -1073,7 +1171,7 @@ pub fn add_alignment_on_site(doc: &mut CadDocument, site: Handle, name: &str, ve
     }
     let style = alignment_style(doc).ok_or_else(|| invalid("drawing has no alignment styles"))?;
     let elevations = vec![0.0; path.len()];
-    let (alignment, _) = join_site(doc, site, path, &elevations, MemberKind::Alignment, true, layer, None, |doc, common, edge, container| write_alignment(doc, common, name, &elements, style, container.value(), edge, None, &[], &[], &[], &[], None))?;
+    let (alignment, _) = join_site(doc, site, path, &elevations, MemberKind::Alignment, true, layer, None, &LotLineOptions::default(), |doc, common, edge, container| write_alignment(doc, common, name, &elements, style, container.value(), edge, None, &[], &[], &[], &[], None))?;
     Ok(alignment)
 }
 
@@ -1210,7 +1308,8 @@ pub fn parcel_name(doc: &CadDocument, parcel: Handle) -> Option<String> {
     let strings = o.decode().strings;
     let template_at = strings.iter().position(|s| s.contains("<["))?;
     let style_name = strings[..template_at].iter().find(|s| !s.is_empty())?;
-    let number = a.parcel_face()?.0;
+    // A parcel union keeps its number with its parts.
+    let number = a.parcel_face().map(|f| f.0).or_else(|| a.parcel_entries().map(|(n, _)| n))?;
     let mut name = String::new();
     for part in super::super::labels::parse_format(&strings[template_at]) {
         match part {
@@ -1277,6 +1376,7 @@ pub fn add_feature_line_vertices(doc: &mut CadDocument, site: Handle, name: &str
         ids: Vec::new(),
         read: None,
     });
+    let new_id = *member_edge_ids(&next, members.len()).last().unwrap_or(&1);
     // A feature line that splits a parcel's face leaves the parcel over
     // the parts (PD01, PD05, PD06, PD09: one parcel over two faces; PD08:
     // over four). One that closes a region outside every parcel makes the
@@ -1286,11 +1386,11 @@ pub fn add_feature_line_vertices(doc: &mut CadDocument, site: Handle, name: &str
     let after = arrange(&members)?;
     let (Some(old), Some(new)) = (&before, &after) else {
         write_container(doc, container, site, &members, &parcels, line_style, next)?;
-        return write_feature_line(doc, common, name, members.len() as i32, container, line_style);
+        return write_feature_line(doc, common, name, new_id, container, line_style);
     };
     if old.faces.len() == new.faces.len() {
         write_container(doc, container, site, &members, &parcels, line_style, next)?;
-        let line = write_feature_line(doc, common, name, members.len() as i32, container, line_style)?;
+        let line = write_feature_line(doc, common, name, new_id, container, line_style)?;
         // A parcel whose face the line entered takes the face's new id and
         // label (PD03: face 3, (25, 25)).
         for (i, h) in parcels.iter().enumerate().filter(|(i, h)| **h != 0 && old.face_ids.get(i + 1) != new.face_ids.get(i + 1)) {
@@ -1342,7 +1442,7 @@ pub fn add_feature_line_vertices(doc: &mut CadDocument, site: Handle, name: &str
         next.gradings.push((new.face_ids[i + 1], grading.value()));
     }
     write_container(doc, container, site, &members, &owners, line_style, next)?;
-    let line = write_feature_line(doc, common, name, members.len() as i32, container, line_style)?;
+    let line = write_feature_line(doc, common, name, new_id, container, line_style)?;
     for (h, number, label, style, label_style, common) in earlier {
         let faces: Vec<i32> = owners.iter().enumerate().filter(|(_, o)| **o == h).map(|(i, _)| i as i32 + 2).collect();
         // The label's elevation: the mean of the nodes on the parcel's
@@ -1508,7 +1608,16 @@ fn write_parcel(doc: &mut CadDocument, common: EntityCommon, site: Handle, numbe
 /// feature line splitting a parcel's face leaves the parcel over the
 /// parts, PD01) with the label at elevation `z`.
 #[allow(clippy::too_many_arguments)]
-fn write_parcel_over(doc: &mut CadDocument, mut common: EntityCommon, site: Handle, number: i32, faces: &[i32], outline: &[Vec<Vector3>], label: Vector2, z: f64, style: u64, label_style: u64) -> Result<Handle, DxfError> {
+fn write_parcel_over(doc: &mut CadDocument, common: EntityCommon, site: Handle, number: i32, faces: &[i32], outline: &[Vec<Vector3>], label: Vector2, z: f64, style: u64, label_style: u64) -> Result<Handle, DxfError> {
+    write_parcel_parts(doc, common, site, number, label, &[(label, faces.to_vec())], outline, z, style, label_style)
+}
+
+/// [`write_parcel_over`] for a parcel of several parts (`BL 80, BL k,
+/// k x {3BD label location, BL 2, BL n, n x BL face}`): a parcel union
+/// lists the parts it joined after its own, each with the label location
+/// the joined parcel had (U1).
+#[allow(clippy::too_many_arguments)]
+fn write_parcel_parts(doc: &mut CadDocument, mut common: EntityCommon, site: Handle, number: i32, label: Vector2, parts: &[(Vector2, Vec<i32>)], outline: &[Vec<Vector3>], z: f64, style: u64, label_style: u64) -> Result<Handle, DxfError> {
     let byte = |w: &mut crate::io::dwg::dwg_stream_writers::DwgMergedWriter, v: u8| bits(w, &format!("{v:08b}"));
     // The outline the record's proxy graphics sketch (one closed piece
     // per boundary loop); a parcel over several faces has no single face
@@ -1541,16 +1650,20 @@ fn write_parcel_over(doc: &mut CadDocument, mut common: EntityCommon, site: Hand
                 w.write_bit_long(v);
             }
             w.write_bit_double(0.0);
-            for round in 0..2 {
-                for v in [label.x, label.y, z] {
+            for v in [label.x, label.y, z] {
+                w.write_bit_double(v);
+            }
+            w.write_bit_long(80);
+            w.write_bit_long(parts.len() as i32);
+            for (at, faces) in parts {
+                for v in [at.x, at.y, z] {
                     w.write_bit_double(v);
                 }
-                for v in if round == 0 { [80, 1] } else { [2, faces.len() as i32] } {
-                    w.write_bit_long(v);
+                w.write_bit_long(2);
+                w.write_bit_long(faces.len() as i32);
+                for face in faces {
+                    w.write_bit_long(*face);
                 }
-            }
-            for face in faces {
-                w.write_bit_long(*face);
             }
             w.write_bit_long(0);
             w.write_bit(false);
@@ -1567,7 +1680,8 @@ fn write_parcel_over(doc: &mut CadDocument, mut common: EntityCommon, site: Hand
 /// split and the parcels of the parts are written (every parcel's label
 /// moves into what is left of its face). Returns the segment and the new
 /// parcels.
-fn add_lot_line_on(doc: &mut CadDocument, site: Handle, points: &[(Vector2, f64)], closed: bool, meet: bool, layer: Option<&str>, member_record: Option<u64>, record: impl FnOnce(&mut CadDocument, EntityCommon, i32, Handle) -> Result<Handle, DxfError>) -> Result<(Handle, Vec<Handle>), DxfError> {
+#[allow(clippy::too_many_arguments)]
+fn add_lot_line_on(doc: &mut CadDocument, site: Handle, points: &[(Vector2, f64)], closed: bool, meet: bool, layer: Option<&str>, member_record: Option<u64>, opts: &LotLineOptions, record: impl FnOnce(&mut CadDocument, EntityCommon, i32, Handle) -> Result<Handle, DxfError>) -> Result<(Handle, Vec<Handle>), DxfError> {
     let n = points.len();
     let vertices: Vec<Vector2> = points.iter().map(|p| p.0).collect();
     let path: Vec<PathPoint> = points.iter().enumerate().map(|(i, p)| (p.0, Some(p.1).filter(|b| *b != 0.0 && (closed || i + 1 < n)))).collect();
@@ -1590,7 +1704,7 @@ fn add_lot_line_on(doc: &mut CadDocument, site: Handle, points: &[(Vector2, f64)
         return Err(invalid("a lot line crosses or touches itself"));
     }
     let elevations = vec![0.0; n];
-    join_site(doc, site, path, &elevations, MemberKind::LotLine { closed }, meet, layer, member_record, record)
+    join_site(doc, site, path, &elevations, MemberKind::LotLine { closed }, meet, layer, member_record, opts, record)
 }
 
 /// The standalone parcel-segment record (a decoded lot line) on `site`'s
@@ -1631,7 +1745,8 @@ pub fn add_parcel_segment_record(doc: &mut CadDocument, site: Handle, edge: i32,
 /// carries): the member joins under that handle — the container's edge
 /// slots point at it — and `record` is not called. Returns the record and
 /// the new parcels.
-fn join_site(doc: &mut CadDocument, site: Handle, path: Vec<PathPoint>, elevations: &[f64], kind: MemberKind, meet: bool, layer: Option<&str>, member_record: Option<u64>, record: impl FnOnce(&mut CadDocument, EntityCommon, i32, Handle) -> Result<Handle, DxfError>) -> Result<(Handle, Vec<Handle>), DxfError> {
+#[allow(clippy::too_many_arguments)]
+fn join_site(doc: &mut CadDocument, site: Handle, path: Vec<PathPoint>, elevations: &[f64], kind: MemberKind, meet: bool, layer: Option<&str>, member_record: Option<u64>, opts: &LotLineOptions, record: impl FnOnce(&mut CadDocument, EntityCommon, i32, Handle) -> Result<Handle, DxfError>) -> Result<(Handle, Vec<Handle>), DxfError> {
     let layer = layer.unwrap_or("0");
     let layer_handle = doc.layers.get(layer).map(|l| l.handle).ok_or_else(|| invalid("layer does not exist"))?;
     let line = EntityCommon {
@@ -1641,15 +1756,45 @@ fn join_site(doc: &mut CadDocument, site: Handle, path: Vec<PathPoint>, elevatio
         layer_handle: Some(layer_handle),
         ..EntityCommon::default()
     };
-    join_site_as(doc, site, line, path, elevations, kind, meet, record)
+    join_site_with(doc, site, line, path, elevations, kind, meet, opts, record)
 }
 
 /// [`join_site`] for a member whose record is `line` (its handle and
 /// layer, which the parcels it makes take too).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn join_site_as(doc: &mut CadDocument, site: Handle, line: EntityCommon, path: Vec<PathPoint>, elevations: &[f64], kind: MemberKind, meet: bool, record: impl FnOnce(&mut CadDocument, EntityCommon, i32, Handle) -> Result<Handle, DxfError>) -> Result<(Handle, Vec<Handle>), DxfError> {
-    let (layer, layer_handle) = (line.layer.clone(), line.layer_handle);
-    let (container, mut members, parcels, line_style, next) = members_of(doc, site)?;
+    join_site_with(doc, site, line, path, elevations, kind, meet, &LotLineOptions::default(), record)
+}
+
+/// What a new lot line gives the parcels it makes besides their geometry:
+/// their layer (the lot line's own when `None`), their parcel style and
+/// their area label style (the drawing's defaults when `None`). The
+/// application's create forms pick the three apart from the line's layer
+/// (measured: Create Parcels - From objects puts the parcels on C-PROP and
+/// their lot lines on C-PROP-LINE, styled "Property" and labelled "Parcel
+/// Name").
+#[derive(Clone, Debug, Default)]
+pub struct LotLineOptions {
+    /// The parcels' layer, which must exist.
+    pub parcel_layer: Option<String>,
+    /// An `AECC_PARCEL_STYLE`.
+    pub parcel_style: Option<Handle>,
+    /// An area label style (`AECC_LABEL_COLLECTOR_STYLE` of faces).
+    pub area_label_style: Option<Handle>,
+    /// Attach the line to its parcel as the layout tools' Slide Line,
+    /// Swing Line and Free Form do: its angle and its key entry's index (0:
+    /// the entry's key, as slide and free form lines have; a swing line's
+    /// is 4) (see [`crate::classes::civil::LotLineAttachment`]).
+    pub attach: Option<(f64, f64)>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn join_site_with(doc: &mut CadDocument, site: Handle, line: EntityCommon, path: Vec<PathPoint>, elevations: &[f64], kind: MemberKind, meet: bool, opts: &LotLineOptions, record: impl FnOnce(&mut CadDocument, EntityCommon, i32, Handle) -> Result<Handle, DxfError>) -> Result<(Handle, Vec<Handle>), DxfError> {
+    let (layer, layer_handle) = match &opts.parcel_layer {
+        Some(name) => (name.clone(), Some(doc.layers.get(name).map(|l| l.handle).ok_or_else(|| invalid("layer does not exist"))?)),
+        None => (line.layer.clone(), line.layer_handle),
+    };
+    let (container, mut members, parcels, line_style, mut next) = members_of(doc, site)?;
     let probe = Member { handle: 0, path: path.clone(), elevations: Vec::new(), elevation_points: Vec::new(), kind, ids: Vec::new(), read: None };
     let outline = probe.outline();
     let met = members.iter().filter(|m| paths_meet(&m.outline(), &outline)).map(|m| m.kind).collect::<Vec<_>>();
@@ -1658,7 +1803,7 @@ pub(super) fn join_site_as(doc: &mut CadDocument, site: Handle, line: EntityComm
     }
     // New parcels take the drawing's default parcel style (WC64: the site
     // "Property", its parcels "Basic"), else the site's.
-    let style = match default_style_of(doc, KEY_PARCEL_STYLES) {
+    let style = match opts.parcel_style.map(|h| h.value()).or_else(|| default_style_of(doc, KEY_PARCEL_STYLES)) {
         Some(s) => s,
         None => match doc.get_entity(site) {
             Some(EntityType::Extended(x)) => match &x.data {
@@ -1668,7 +1813,7 @@ pub(super) fn join_site_as(doc: &mut CadDocument, site: Handle, line: EntityComm
             _ => 0,
         },
     };
-    let label_style = PARCEL_AREA_LABELS.iter().find_map(|p| super::labels::default_label_style(doc, *p)).unwrap_or(0);
+    let label_style = opts.area_label_style.map(|h| h.value()).or_else(|| PARCEL_AREA_LABELS.iter().find_map(|p| super::labels::default_label_style(doc, *p))).unwrap_or(0);
     let common = |doc: &mut CadDocument| EntityCommon {
         handle: doc.allocate_handle(),
         owner_handle: doc.header.model_space_block_handle,
@@ -1728,8 +1873,16 @@ pub(super) fn join_site_as(doc: &mut CadDocument, site: Handle, line: EntityComm
         made.push((c, number, i as i32 + 1));
     }
     let parcels: Vec<u64> = owner[1.min(faces)..].iter().map(|o| o.map_or(0, |o| o.0)).collect();
+    let new_id = *member_edge_ids(&next, members.len()).last().unwrap_or(&1);
+    if let Some((angle, index)) = opts.attach {
+        let key = next.key.max(next.attachments.iter().map(|a| a.key + 1).max().unwrap_or(1)).max(1);
+        let id = next.attachment_next.max(next.attachments.iter().map(|a| a.id + 1).max().unwrap_or(1)).max(1);
+        next.attachments.push(crate::classes::civil::LotLineAttachment { id, edge: new_id, angle, key, index: if index > 0.0 { index } else { key as f64 }, key_bits: 0b1_0000_0000_0010_1010 });
+        next.attachment_next = id + 1;
+        next.key = key + 1;
+    }
     let arrangement = write_container(doc, container, site, &members, &parcels, line_style, next)?;
-    let segment = record(doc, line, members.len() as i32, container)?;
+    let segment = record(doc, line, new_id, container)?;
     // The earlier parcels keep their records and numbers; their faces and
     // labels follow the split.
     if !met.is_empty() {
@@ -1887,8 +2040,9 @@ fn join_groups(
         }
     }
     let per_face: Vec<u64> = (1..faces).map(|i| owner[group[i]].map_or(0, |o| o.0)).collect();
+    let new_id = *member_edge_ids(&next, members.len()).last().unwrap_or(&1);
     let arrangement = write_container(doc, container, site, members, &per_face, line_style, next)?;
-    let segment = record(doc, line, members.len() as i32, container)?;
+    let segment = record(doc, line, new_id, container)?;
     let mut out = Vec::new();
     for root in (1..faces).filter(|i| group[*i] == *i) {
         let Some((h, number)) = owner[root] else { continue };
@@ -1940,7 +2094,7 @@ fn join_groups(
 /// without one); the application names it from the style and its number.
 pub fn add_parcel(doc: &mut CadDocument, site: Handle, vertices: &[Vector2], layer: Option<&str>) -> Result<Handle, DxfError> {
     let points: Vec<(Vector2, f64)> = vertices.iter().map(|p| (*p, 0.0)).collect();
-    let (_, parcels) = add_lot_line_on(doc, site, &points, true, false, layer, None, |doc, common, edge, container| write_lot_line(doc, common, edge, container, None))?;
+    let (_, parcels) = add_lot_line_on(doc, site, &points, true, false, layer, None, &LotLineOptions::default(), |doc, common, edge, container| write_lot_line(doc, common, edge, container, None))?;
     parcels.into_iter().next().ok_or_else(|| invalid("the lot line closes no face"))
 }
 
@@ -1986,7 +2140,7 @@ pub fn add_parcel_without_segment(doc: &mut CadDocument, site: Handle, record: H
     // gets it in [`join_site`]). A record whose edge id disagrees with
     // the slot it is adopted into would read back as another member's
     // boundary — refuse instead of writing the slot.
-    let (_, members, _, _, _) = members_of(doc, site)?;
+    let (_, members, _, _, next) = members_of(doc, site)?;
     let own = match doc.get_entity(record) {
         Some(EntityType::Extended(x)) => match &x.data {
             ExtendedEntityData::Arch(a) => a.parcel_segment_edge(),
@@ -1995,10 +2149,10 @@ pub fn add_parcel_without_segment(doc: &mut CadDocument, site: Handle, record: H
         _ => None,
     }
     .ok_or_else(|| invalid("the adopted record's edge id cannot be read"))?;
-    if own != members.len() as i32 + 1 {
+    if own != *member_edge_ids(&next, members.len() + 1).last().unwrap_or(&1) {
         return Err(invalid("the adopted record's edge id does not match its slot in the container"));
     }
-    let (_, parcels) = add_lot_line_on(doc, site, &points, true, false, layer, Some(record.value()), |_, _, _, _| Ok(record))?;
+    let (_, parcels) = add_lot_line_on(doc, site, &points, true, false, layer, Some(record.value()), &LotLineOptions::default(), |_, _, _, _| Ok(record))?;
     parcels.into_iter().next().ok_or_else(|| invalid("the lot line closes no face"))
 }
 
@@ -2025,7 +2179,7 @@ pub fn add_parcel_without_segment(doc: &mut CadDocument, site: Handle, record: H
 /// instead of refusing every ring that touches a placed member.
 pub fn add_parcel_meeting(doc: &mut CadDocument, site: Handle, vertices: &[Vector2], layer: Option<&str>) -> Result<Vec<Handle>, DxfError> {
     let points: Vec<(Vector2, f64)> = vertices.iter().map(|p| (*p, 0.0)).collect();
-    let (_, parcels) = add_lot_line_on(doc, site, &points, true, true, layer, None, |doc, common, edge, container| write_lot_line(doc, common, edge, container, None))?;
+    let (_, parcels) = add_lot_line_on(doc, site, &points, true, true, layer, None, &LotLineOptions::default(), |doc, common, edge, container| write_lot_line(doc, common, edge, container, None))?;
     Ok(parcels)
 }
 
@@ -2200,7 +2354,299 @@ pub fn add_parcel_drawn_rings(doc: &mut CadDocument, site: Handle, rings: &[Draw
 /// application gives it. Parcels take the site's parcel style and the
 /// drawing's default parcel area label style.
 pub fn add_lot_line(doc: &mut CadDocument, site: Handle, vertices: &[(Vector2, f64)], closed: bool, layer: Option<&str>) -> Result<(Handle, Vec<Handle>), DxfError> {
-    add_lot_line_on(doc, site, vertices, closed, true, layer, None, |doc, common, edge, container| write_lot_line(doc, common, edge, container, None))
+    add_lot_line_with(doc, site, vertices, closed, layer, &LotLineOptions::default())
+}
+
+/// [`add_lot_line`] whose parcels take the layer and styles of `opts`
+/// (the lot line itself stays on `layer`). A style that is not one of the
+/// drawing's parcel styles (or area label styles) is refused.
+pub fn add_lot_line_with(doc: &mut CadDocument, site: Handle, vertices: &[(Vector2, f64)], closed: bool, layer: Option<&str>, opts: &LotLineOptions) -> Result<(Handle, Vec<Handle>), DxfError> {
+    if let Some(h) = opts.parcel_style {
+        object(doc, h).filter(|o| o.dxf_name == "AECC_PARCEL_STYLE").ok_or_else(|| invalid("the parcel style is not a parcel style"))?;
+    }
+    if let Some(h) = opts.area_label_style {
+        object(doc, h).filter(|o| o.dxf_name == "AECC_LABEL_COLLECTOR_STYLE").ok_or_else(|| invalid("the area label style is not a label style"))?;
+    }
+    add_lot_line_on(doc, site, vertices, closed, true, layer, None, opts, |doc, common, edge, container| write_lot_line(doc, common, edge, container, None))
+}
+
+/// A site's alignments (their paths as pieces: start, end, bulge) and its
+/// parcels' outer rings (counterclockwise, not closed).
+pub(super) struct SiteGeometry {
+    pub alignments: Vec<Vec<(Vector2, Vector2, f64)>>,
+    pub faces: Vec<(Handle, Vec<Vector2>)>,
+}
+
+/// The geometry of `site` as its container arranges it.
+pub(super) fn site_geometry(doc: &mut CadDocument, site: Handle) -> Result<SiteGeometry, DxfError> {
+    let (_, members, parcels, _, _) = members_of(doc, site)?;
+    let arrangement = arrangement_of(&members, 0)?;
+    let alignments = members
+        .iter()
+        .filter(|m| m.kind == MemberKind::Alignment && m.path.len() >= 2)
+        .map(|m| m.path.windows(2).map(|w| (w[0].0, w[1].0, w[0].1.unwrap_or(0.0))).collect())
+        .collect();
+    let mut faces = Vec::new();
+    for &h in &parcels {
+        let Some(EntityType::Extended(x)) = doc.get_entity(Handle::new(h)) else { continue };
+        let ExtendedEntityData::Arch(a) = &x.data else { continue };
+        let (Some((_, face)), Some(label)) = (a.parcel_face(), a.parcel_label()) else { continue };
+        let prefer = arrangement.face_number(face).unwrap_or(0);
+        let Some(f) = arrangement.face_at(label, prefer) else { continue };
+        let Some(mut ring) = arrangement.faces.get((f - 1) as usize).and_then(|f| f.outline().into_iter().next()) else { continue };
+        ring.pop();
+        faces.push((Handle::new(h), ring.into_iter().map(|p| Vector2::new(p.x, p.y)).collect()));
+    }
+    Ok(SiteGeometry { alignments, faces })
+}
+
+/// The styles a parcel create form offers and the ones it starts on.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ParcelStyleChoices {
+    /// The drawing's parcel styles, by name in the collection's order.
+    pub parcel_styles: Vec<(String, Handle)>,
+    /// The parcel area label styles.
+    pub area_label_styles: Vec<(String, Handle)>,
+    /// The parcel line (straight segment) label styles.
+    pub line_label_styles: Vec<(String, Handle)>,
+    /// The parcel curve segment label styles.
+    pub curve_label_styles: Vec<(String, Handle)>,
+    /// The ones the command's settings give (the settings node named after
+    /// the command, then the nodes it inherits from).
+    pub parcel_style: Option<Handle>,
+    pub area_label_style: Option<Handle>,
+    pub line_label_style: Option<Handle>,
+    pub curve_label_style: Option<Handle>,
+}
+
+/// The styles a style collection node holds, by name in its order: a child
+/// keyed by a text id takes the collection's name for it, one keyed by a
+/// number (the collection's default) its record's own first text. A style
+/// listed twice (the default is also named) is listed once.
+fn collection_styles(doc: &CadDocument, collection: Handle) -> Vec<(String, Handle)> {
+    let Some(node) = read_node(doc, collection) else { return Vec::new() };
+    let text = |k: i32| k as u32 & 0x8000_0000 != 0;
+    let mut names = node.names.iter();
+    let mut out: Vec<(String, Handle)> = Vec::new();
+    for (key, h) in &node.children {
+        let name = if text(*key) { names.next().cloned() } else { object(doc, Handle::new(*h)).and_then(|o| o.decode().strings.into_iter().next()) };
+        if *h == 0 || out.iter().any(|o| o.1.value() == *h) {
+            continue;
+        }
+        out.push((name.unwrap_or_default(), Handle::new(*h)));
+    }
+    out
+}
+
+/// The style lists of a parcel create form (Create Parcels - From objects,
+/// Create Parcels - Layout) and the styles `command`'s settings give: the
+/// parcel styles of the style tree, and the parcel label root's three
+/// collections — area, line and curve label styles, in that order
+/// (measured: the root lists "Name Area & Perimeter"/"Parcel Name", then
+/// "Bearing over Distance", then "Delta over Length and Radius"). The
+/// settings of `AeccCreateParcelFromObjects` inherit `AeccParcel`'s:
+/// "Property", "Parcel Name", "Bearing over Distance" and "Delta over Length
+/// and Radius" in the metric template.
+pub fn parcel_style_choices(doc: &CadDocument, command: &str) -> ParcelStyleChoices {
+    let mut out = ParcelStyleChoices::default();
+    let tree = root_node(doc, KEY_STYLES).and_then(|n| read_node(doc, n));
+    if let Some(head) = tree.as_ref().and_then(|t| t.children.iter().find(|c| c.0 == KEY_PARCEL_STYLES)) {
+        out.parcel_styles = collection_styles(doc, Handle::new(head.1));
+    }
+    let labels = tree.as_ref().and_then(|t| t.children.iter().find(|c| c.0 == super::labels::KEY_LABELS)).and_then(|c| read_node(doc, Handle::new(c.1)));
+    if let Some(root) = labels.and_then(|l| l.children.iter().find(|c| c.0 == KEY_PARCEL_STYLES).map(|c| c.1)).and_then(|h| read_node(doc, Handle::new(h))) {
+        let lists: Vec<Vec<(String, Handle)>> = root.children.iter().filter(|c| c.1 != 0).map(|c| collection_styles(doc, Handle::new(c.1))).collect();
+        let mut lists = lists.into_iter();
+        out.area_label_styles = lists.next().unwrap_or_default();
+        out.line_label_styles = lists.next().unwrap_or_default();
+        out.curve_label_styles = lists.next().unwrap_or_default();
+    }
+    // The settings chain: the command's node, then its owners.
+    let node = |a: &ArchObject| a.dxf_name == "AECC_SETTINGS_NODE";
+    let mut at = doc.objects.values().find_map(|o| match o {
+        crate::objects::ObjectType::Arch(a) if node(a) && a.decode().strings.first().is_some_and(|s| s == command) => Some(a),
+        _ => None,
+    });
+    let pick = |list: &[(String, Handle)], handles: &[u64]| handles.iter().find_map(|h| list.iter().find(|s| s.1.value() == *h).map(|s| s.1));
+    while let Some(a) = at {
+        let handles = a.decode().handles;
+        out.parcel_style = out.parcel_style.or_else(|| pick(&out.parcel_styles, &handles));
+        out.area_label_style = out.area_label_style.or_else(|| pick(&out.area_label_styles, &handles));
+        out.line_label_style = out.line_label_style.or_else(|| pick(&out.line_label_styles, &handles));
+        out.curve_label_style = out.curve_label_style.or_else(|| pick(&out.curve_label_styles, &handles));
+        at = object(doc, a.owner).filter(|o| node(o));
+    }
+    out
+}
+
+/// The bits, references and texts of a record (what the site update
+/// writers' qualification compares).
+#[derive(PartialEq, Debug)]
+struct RecordState {
+    bits: String,
+    refs: Vec<(u64, u8)>,
+    texts: Vec<String>,
+}
+
+/// The class body bits of a record as `0`/`1`.
+fn bit_run(data: &[u8], start: usize, end: usize) -> String {
+    let mut bits = String::with_capacity(end - start);
+    for p in start..end {
+        bits.push(char::from(b'0' + ((data[p / 8] >> (7 - p % 8)) & 1)));
+    }
+    bits
+}
+
+/// A site record's state.
+fn entity_state(doc: &CadDocument, handle: Handle) -> Option<RecordState> {
+    let a = super::network::arch_entity(doc, handle)?;
+    let (data, start, end) = a.main_stream()?;
+    Some(RecordState { bits: bit_run(data, start, end), refs: a.typed_handles(), texts: a.decode().strings })
+}
+
+/// The node of the sites' state.
+fn node_state(doc: &CadDocument, handle: Handle) -> Option<RecordState> {
+    let o = object(doc, handle)?;
+    let (data, start, end) = fields_of(o)?;
+    Some(RecordState { bits: bit_run(data, start, end), refs: o.typed_handles(), texts: o.decode().strings })
+}
+
+/// Writes the site record `handle` back over its own handle with `edit`
+/// applied to its texts: the record's class body bits, references, class
+/// name, handle, layer and graphic data stand.
+fn rewrite_site_record(doc: &mut CadDocument, handle: Handle, edit: impl FnOnce(&mut [String])) -> Result<(), DxfError> {
+    let refused = || invalid("the site's record is not one this crate writes");
+    let a = super::network::arch_entity(doc, handle).filter(|a| a.dxf_name == "AECC_PARCEL").ok_or_else(refused)?;
+    let (data, start, end) = a.main_stream().ok_or_else(refused)?;
+    let mut strings = a.decode().strings;
+    (strings.first().map(String::as_str) == Some("AeccImpFace") && strings.len() >= 4)
+        .then_some(())
+        .ok_or_else(|| invalid("the site's record does not keep its name and description in the record's text slots"))?;
+    edit(&mut strings);
+    let dxf = a.dxf_name.clone();
+    let common = doc.get_entity(handle).ok_or_else(refused)?.common().clone();
+    let bits: Vec<bool> = (start..end).map(|p| data[p / 8] >> (7 - p % 8) & 1 == 1).collect();
+    let refs: Vec<Ref> = a.typed_handles().into_iter().map(super::network::typed).collect();
+    put_entity(doc, &dxf, common, |w| bits.iter().for_each(|b| w.write_bit(*b)), Body { refs, strings })?;
+    Ok(())
+}
+
+/// Writes the node of the sites `handle` back over its own handle with
+/// `edit` applied to its texts: the node's class body bits, references
+/// and class name stand.
+fn rewrite_site_node(doc: &mut CadDocument, handle: Handle, edit: impl FnOnce(&mut [String])) -> Result<(), DxfError> {
+    let refused = || invalid("the node of sites is not one this crate writes");
+    let o = object(doc, handle).ok_or_else(refused)?;
+    let (data, start, end) = fields_of(o).ok_or_else(refused)?;
+    let mut strings = o.decode().strings;
+    edit(&mut strings);
+    let owner = o.owner;
+    let reactors = o.reactors.clone();
+    let bits: Vec<bool> = (start..end).map(|p| data[p / 8] >> (7 - p % 8) & 1 == 1).collect();
+    let refs: Vec<Ref> = o.typed_handles().into_iter().map(super::network::typed).collect();
+    put_object(doc, "AECC_PARCEL_NODE", handle, owner, reactors, |w| bits.iter().for_each(|b| w.write_bit(*b)), Body { refs, strings })?;
+    Ok(())
+}
+
+/// Qualifies the site record `handle`: re-writing it with its own texts
+/// must read back bit for bit (so the record is one this crate
+/// reproduces exactly, and a refusal so far has written nothing).
+fn qualifies_site_record(doc: &mut CadDocument, handle: Handle) -> Result<(), DxfError> {
+    let before = entity_state(doc, handle).ok_or_else(|| invalid("the site's record is not one this crate reads"))?;
+    rewrite_site_record(doc, handle, |_| {})?;
+    let after = entity_state(doc, handle).ok_or_else(|| invalid("the site's record is not one this crate reads"))?;
+    (before == after).then_some(()).ok_or_else(|| invalid("the site's record does not re-encode bit for bit"))
+}
+
+/// Qualifies the node of the sites the same way.
+fn qualifies_site_node(doc: &mut CadDocument, handle: Handle) -> Result<(), DxfError> {
+    let before = node_state(doc, handle).ok_or_else(|| invalid("the node of sites is not one this crate reads"))?;
+    rewrite_site_node(doc, handle, |_| {})?;
+    let after = node_state(doc, handle).ok_or_else(|| invalid("the node of sites is not one this crate reads"))?;
+    (before == after).then_some(()).ok_or_else(|| invalid("the node of sites does not re-encode bit for bit"))
+}
+
+/// The site record `site` and its place in the drawing's node of sites.
+/// Every site edit is this pair: the record's name slot (its third text,
+/// after the class tag and an empty reserved text; the fourth is the
+/// description, the fifth a created-by name the record carries) and the
+/// node's text for the site's list place. Both records qualify (each
+/// re-encodes bit for bit) before either is edited.
+fn site_and_node(doc: &mut CadDocument, site: Handle) -> Result<(Handle, usize), DxfError> {
+    let node = root_node(doc, KEY_SITES).ok_or_else(|| invalid("the drawing has no node of sites"))?;
+    let list = read_site_node(doc, node).ok_or_else(|| invalid("the node of sites cannot be read"))?;
+    let at = list.sites.iter().position(|s| s.1 == site.value()).ok_or_else(|| invalid("the site is not in the drawing's node of sites"))?;
+    Ok((node, at))
+}
+
+/// Renames an existing `site`: the typed edit of the name the record
+/// keeps in its name slot and the node of the sites keeps in the site's
+/// text. The application's own rename of a site on a staged capture
+/// (Civil 3D 2027, one site, no parcels) moved exactly those two texts:
+/// the site record (`AECC_PARCEL` over `AeccImpFace`) kept its
+/// description and created-by texts, references and graphic data, the
+/// node kept its other texts and both records their references, and no
+/// other record changed beyond the application's per-save churn of its
+/// settings and style objects. On a three-site capture the node text
+/// that moved was the renamed site's own list place, its siblings'
+/// texts standing.
+///
+/// The record and the node qualify first — each re-encodes bit for bit —
+/// all before anything is edited, so a refusal leaves every record's
+/// bits as they were.
+///
+/// Refused, by name: an empty `name` (the application's rename refuses
+/// the empty name — "Name is empty" — while a created site may be
+/// unnamed); a drawing without a readable node of sites; a `site` the
+/// node does not list; a record that is not a site over `AeccImpFace`
+/// or keeps fewer than its four head texts; a `name` another site
+/// already carries, any case (the application refuses the duplicate —
+/// "The name may exist"); a record or the node that does not re-encode
+/// bit for bit.
+///
+/// Not claimed: the application's save stamps (a word of at most 16
+/// body bits beside each record's, and each node entry's, identity,
+/// which every save re-seeds — the zero-edit save-as of the captured
+/// drawing rewrites exactly them; the writer keeps the records' own),
+/// the per-save churn of the application's settings and style objects,
+/// and what a rename does to a parcel name shown from a template that
+/// names the site (no parcel in the captured drawing carries its name;
+/// the corpus's parcel names are style-number names, not site names).
+pub fn set_site_name(doc: &mut CadDocument, site: Handle, name: &str) -> Result<(), DxfError> {
+    if name.is_empty() {
+        return Err(invalid("a site rename needs a name (the application's rename refuses the empty name; only a created site may be unnamed)"));
+    }
+    let (node, at) = site_and_node(doc, site)?;
+    let list = read_site_node(doc, node).ok_or_else(|| invalid("the node of sites cannot be read"))?;
+    if list.sites.iter().any(|s| s.1 != site.value() && s.2.eq_ignore_ascii_case(name)) {
+        return Err(invalid("a site of that name exists"));
+    }
+    qualifies_site_record(doc, site)?;
+    qualifies_site_node(doc, node)?;
+    rewrite_site_record(doc, site, |texts| texts[2] = name.to_string())?;
+    rewrite_site_node(doc, node, |texts| texts[at + 1] = name.to_string())?;
+    Ok(())
+}
+
+/// Sets an existing `site`'s description: the typed edit of the text the
+/// site record keeps after its name slot. The application's own edit of
+/// a staged capture (Civil 3D 2027) moved that one text: the record kept
+/// its name, created-by text, references and graphic data, and the node
+/// of the sites — which carries no description — stood unchanged.
+///
+/// The record qualifies first (it re-encodes bit for bit), so a refusal
+/// leaves the drawing's bits as they were. An empty description is the
+/// recorded state of the corpus's own sites and is written as any other.
+///
+/// Refused, by name: a drawing without a readable node of sites; a
+/// `site` the node does not list; a record that is not a site over
+/// `AeccImpFace` or keeps fewer than its four head texts; a record that
+/// does not re-encode bit for bit.
+pub fn set_site_description(doc: &mut CadDocument, site: Handle, description: &str) -> Result<(), DxfError> {
+    site_and_node(doc, site)?;
+    qualifies_site_record(doc, site)?;
+    rewrite_site_record(doc, site, |texts| texts[3] = description.to_string())?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2251,6 +2697,255 @@ mod tests {
             },
             _ => panic!(),
         }
+    }
+
+    /// The node of sites of a drawing, with its read site list.
+    fn node_of(doc: &CadDocument) -> (Handle, SiteNode) {
+        let node = root_node(doc, KEY_SITES).unwrap();
+        (node, read_site_node(doc, node).unwrap())
+    }
+
+    /// The record's state (bits, references, texts) of a site entity.
+    fn record_state(doc: &CadDocument, h: Handle) -> RecordState {
+        entity_state(doc, h).unwrap()
+    }
+
+    fn round_trip(doc: &CadDocument, tag: &str) -> CadDocument {
+        let path = std::env::temp_dir().join(format!("civil-site-{tag}-{}.dwg", std::process::id()));
+        DwgWriter::write_to_file(&path, doc).unwrap();
+        let back = DwgReader::from_file(&path).unwrap().read().unwrap();
+        let _ = std::fs::remove_file(&path);
+        back
+    }
+
+    /// The typed rename moves the record's name slot and the node's text
+    /// for the site's list place, and nothing else: bits, references and
+    /// every other text stand on both records.
+    #[test]
+    fn a_rename_moves_the_name_slot_and_the_node_text() {
+        let mut doc = drawing();
+        let first = add_site(&mut doc, "Site 1", "first").unwrap();
+        let second = add_site(&mut doc, "Second", "").unwrap();
+        let (node, list) = node_of(&doc);
+        let at = list.sites.iter().position(|s| s.1 == second.value()).unwrap();
+        let (record_before, node_before) = (record_state(&doc, second), node_state(&doc, node).unwrap());
+        set_site_name(&mut doc, second, "Renamed").unwrap();
+        assert_eq!(arch(&doc, second).face_name(), Some(("Renamed".into(), String::new())));
+        assert_eq!(arch(&doc, first).face_name(), Some(("Site 1".into(), "first".into())));
+        let (record_after, node_after) = (record_state(&doc, second), node_state(&doc, node).unwrap());
+        assert_eq!(record_after.bits, record_before.bits);
+        assert_eq!(record_after.refs, record_before.refs);
+        for (i, (was, now)) in record_before.texts.iter().zip(&record_after.texts).enumerate() {
+            if i != 2 {
+                assert_eq!(was, now, "record text {i}");
+            }
+        }
+        assert_eq!(record_after.texts[2], "Renamed");
+        assert_eq!(node_after.bits, node_before.bits);
+        assert_eq!(node_after.refs, node_before.refs);
+        for (i, (was, now)) in node_before.texts.iter().zip(&node_after.texts).enumerate() {
+            if i != at + 1 {
+                assert_eq!(was, now, "node text {i}");
+            }
+        }
+        assert_eq!(node_after.texts[at + 1], "Renamed");
+        // The sibling's node text keeps its name.
+        assert_eq!(node_after.texts[list.sites.iter().position(|s| s.1 == first.value()).unwrap() + 1], "Site 1");
+    }
+
+    /// The named refusals, each leaving every record's bits as they were.
+    #[test]
+    fn renames_take_the_named_refusals_and_write_nothing() {
+        let mut doc = drawing();
+        let first = add_site(&mut doc, "Site 1", "").unwrap();
+        let second = add_site(&mut doc, "Second", "").unwrap();
+        let (node, _) = node_of(&doc);
+        let before = (record_state(&doc, first), record_state(&doc, second), node_state(&doc, node).unwrap());
+        // The empty name: the application's rename refuses it.
+        assert!(set_site_name(&mut doc, first, "").is_err());
+        // A duplicate name, any case.
+        assert!(set_site_name(&mut doc, second, "SITE 1").is_err());
+        // Not a site: an unlisted handle.
+        let stranger = doc.allocate_handle();
+        assert!(set_site_name(&mut doc, stranger, "Third").is_err());
+        // A node the crate cannot read leaves the site record as it was:
+        // the drawing's node rewritten with a stray count word refuses
+        // the read, and the record is not touched.
+        let mut broken = doc.clone();
+        let broken_node = root_node(&broken, KEY_SITES).unwrap();
+        let owner = object(&broken, broken_node).unwrap().owner;
+        put_object(&mut broken, "AECC_PARCEL_NODE", broken_node, owner, Vec::new(), |w| {
+            w.write_bit_long(KEY_SITES);
+            w.write_bit_long(1);
+            w.write_bit_long(0);
+            w.write_bit_long(32);
+            bits(w, "001");
+        }, Body { refs: vec![soft_pointer(0)], strings: vec![String::new()] }).unwrap();
+        assert!(set_site_name(&mut broken, first, "Third").is_err());
+        assert_eq!(record_state(&broken, first), before.0);
+        let after = (record_state(&doc, first), record_state(&doc, second), node_state(&doc, node).unwrap());
+        assert_eq!(after, before);
+    }
+
+    /// A zero-change rename rewrites both records bit for bit, straight
+    /// and through a file roundtrip.
+    #[test]
+    fn a_zero_change_rename_rewrites_the_records_bit_for_bit() {
+        let mut doc = drawing();
+        let site = add_site(&mut doc, "Site 1", "first").unwrap();
+        let (node, _) = node_of(&doc);
+        let before = (record_state(&doc, site), node_state(&doc, node).unwrap());
+        set_site_name(&mut doc, site, "Site 1").unwrap();
+        assert_eq!((record_state(&doc, site), node_state(&doc, node).unwrap()), before);
+        let back = round_trip(&doc, "zero-change");
+        assert_eq!((record_state(&back, site), node_state(&back, node).unwrap()), before);
+        assert_eq!(arch(&back, site).face_name(), Some(("Site 1".into(), "first".into())));
+    }
+
+    /// A rename roundtrips: the file reads back with the new name in the
+    /// record and the node, and a further rename stands.
+    #[test]
+    fn a_rename_roundtrips_and_renames_again() {
+        let mut doc = drawing();
+        let site = add_site(&mut doc, "Site 1", "").unwrap();
+        set_site_name(&mut doc, site, "Renamed").unwrap();
+        let back = round_trip(&doc, "rename");
+        assert_eq!(arch(&back, site).face_name(), Some(("Renamed".into(), String::new())));
+        let (_, list) = node_of(&back);
+        assert_eq!(list.sites.iter().find(|s| s.1 == site.value()).unwrap().2, "Renamed");
+        let mut back = back;
+        set_site_name(&mut back, site, "Again").unwrap();
+        assert_eq!(arch(&back, site).face_name(), Some(("Again".into(), String::new())));
+    }
+
+    /// The description edit moves the record's description slot alone:
+    /// the node stands, the empty description is the recorded state and
+    /// is written as any other, and the edit roundtrips.
+    #[test]
+    fn a_description_edit_moves_the_record_text_alone() {
+        let mut doc = drawing();
+        let site = add_site(&mut doc, "Site 1", "").unwrap();
+        let (node, _) = node_of(&doc);
+        let node_before = node_state(&doc, node).unwrap();
+        set_site_description(&mut doc, site, "described").unwrap();
+        assert_eq!(arch(&doc, site).face_name(), Some(("Site 1".into(), "described".into())));
+        assert_eq!(node_state(&doc, node).unwrap(), node_before);
+        set_site_description(&mut doc, site, "").unwrap();
+        assert_eq!(arch(&doc, site).face_name(), Some(("Site 1".into(), String::new())));
+        set_site_description(&mut doc, site, "kept").unwrap();
+        let back = round_trip(&doc, "description");
+        assert_eq!(arch(&back, site).face_name(), Some(("Site 1".into(), "kept".into())));
+        // The named refusal: an unlisted handle.
+        let stranger = doc.allocate_handle();
+        assert!(set_site_description(&mut doc, stranger, "x").is_err());
+    }
+
+    /// The captured application stages (env `SITENAME_CAP_DIR`; no
+    /// capture byte ships in the tree): every stage's site records and
+    /// node of sites decode, and a zero-change update re-encodes them bit
+    /// for bit, straight and through a file roundtrip.
+    #[test]
+    fn sitename_the_captured_records_decode_and_reencode_bit_for_bit() {
+        let Some(dir) = std::env::var_os("SITENAME_CAP_DIR").map(std::path::PathBuf::from) else { return };
+        let site_records = |doc: &CadDocument| doc.entities().filter_map(|e| match e {
+            EntityType::Extended(x) => match &x.data {
+                ExtendedEntityData::Arch(a) if a.dxf_name == "AECC_PARCEL" && a.decode().strings.first().map(String::as_str) == Some("AeccImpFace") => Some(x.common.handle),
+                _ => None,
+            },
+            _ => None,
+        }).collect::<Vec<_>>();
+        for stage in ["sitename_in", "sitename_s0", "sitename_a", "sitename_b", "align_in", "align_e"] {
+            let mut doc = DwgReader::from_file(dir.join(format!("{stage}.dwg"))).unwrap().read().unwrap();
+            let sites = site_records(&doc);
+            assert!(!sites.is_empty(), "{stage}: no site record");
+            let node = root_node(&doc, KEY_SITES).unwrap_or_else(|| panic!("{stage}: no node of sites"));
+            let before = (record_state(&doc, sites[0]), node_state(&doc, node).unwrap());
+            for site in &sites {
+                let name = arch(&doc, *site).face_name().unwrap().0;
+                set_site_name(&mut doc, *site, &name).unwrap();
+            }
+            assert_eq!((record_state(&doc, sites[0]), node_state(&doc, node).unwrap()), before, "{stage}");
+            let back = round_trip(&doc, stage);
+            assert_eq!((record_state(&back, sites[0]), node_state(&back, node).unwrap()), before, "{stage}");
+            assert_eq!(arch(&back, sites[0]).face_name(), arch(&doc, sites[0]).face_name(), "{stage}");
+        }
+    }
+
+    /// The captured single edits: the writer's edit of the source stage
+    /// equals the application's edited records — texts, references and
+    /// class body bits — for the rename, the description and the
+    /// three-site rename. The application's per-save stamp (a word of at
+    /// most 16 body bits per record, one beside each node site entry,
+    /// re-seeded every save — the zero-edit save-as rewrites exactly it)
+    /// is the only body difference from the application's records, and
+    /// the writer keeps the records' own stamps.
+    #[test]
+    fn sitename_a_one_edit_update_equals_the_application_edited_records() {
+        let Some(dir) = std::env::var_os("SITENAME_CAP_DIR").map(std::path::PathBuf::from) else { return };
+        let open = |name: &str| DwgReader::from_file(dir.join(format!("{name}.dwg"))).unwrap().read().unwrap();
+        let with_handle = |doc: &CadDocument, handle: u64| doc.entities().find_map(|e| match e {
+            EntityType::Extended(x) if x.common.handle.value() == handle => Some(x.common.handle),
+            _ => None,
+        }).unwrap();
+        let node_of = |doc: &CadDocument| root_node(doc, KEY_SITES).unwrap();
+        // The differing body bits are the application's save stamps: the
+        // same runs two of its own saves differ in (the writer keeps the
+        // source record's bits — `ours.bits == source.bits`).
+        let stamp_of = |ours: &RecordState, source: &RecordState, edited: &RecordState, entries: usize, what: &str| {
+            assert_eq!(ours.bits, source.bits, "{what}: the writer keeps the record's own bits");
+            assert_eq!(ours.refs, edited.refs, "{what} refs");
+            assert_eq!(ours.texts, edited.texts, "{what} texts");
+            let runs = |a: &RecordState, b: &RecordState| {
+                let mut runs: Vec<(usize, usize)> = Vec::new();
+                for (i, (x, y)) in a.bits.bytes().zip(b.bits.bytes()).enumerate() {
+                    if x != y {
+                        match runs.last_mut() {
+                            Some((_, end)) if *end == i => *end = i + 1,
+                            _ => runs.push((i, i + 1)),
+                        }
+                    }
+                }
+                runs
+            };
+            assert_eq!(runs(ours, edited), runs(source, edited), "{what}: the differing runs are the application's save stamps");
+            let (first, last) = runs(ours, edited).first().map(|r| r.0).zip(runs(ours, edited).last().map(|r| r.1)).unwrap_or((0, 0));
+            // One stamp word (17 bits of span; its zero bits do not
+            // differ) per record — the node carries one beside each
+            // site entry's 34-bit key.
+            assert!(last - first <= 17 + 34 * (entries - 1), "{what}: the stamps span more than the records' words: {first}..{last}");
+        };
+        // The rename: the application's own edited record of the one-site
+        // stage, and its node.
+        let (source, edited) = (open("sitename_in"), open("sitename_a"));
+        let edited_site = with_handle(&edited, 0xC68);
+        let edited_name = arch(&edited, edited_site).face_name().unwrap().0;
+        let mut doc = source;
+        let site = with_handle(&doc, 0xC68);
+        set_site_name(&mut doc, site, &edited_name).unwrap();
+        let node_count = read_site_node(&doc, node_of(&doc)).unwrap().sites.len();
+        stamp_of(&record_state(&doc, site), &record_state(&open("sitename_in"), with_handle(&open("sitename_in"), 0xC68)), &record_state(&edited, edited_site), 1, "rename record");
+        stamp_of(&node_state(&doc, node_of(&doc)).unwrap(), &node_state(&open("sitename_in"), node_of(&open("sitename_in"))).unwrap(), &node_state(&edited, node_of(&edited)).unwrap(), node_count, "rename node");
+        // The description edit.
+        let (source, edited) = (open("sitename_in"), open("sitename_b"));
+        let edited_site = with_handle(&edited, 0xC68);
+        let edited_description = arch(&edited, edited_site).face_name().unwrap().1;
+        let mut doc = source;
+        let site = with_handle(&doc, 0xC68);
+        set_site_description(&mut doc, site, &edited_description).unwrap();
+        stamp_of(&record_state(&doc, site), &record_state(&open("sitename_in"), with_handle(&open("sitename_in"), 0xC68)), &record_state(&edited, edited_site), 1, "description record");
+        // The three-site rename: the renamed site's own node place moves,
+        // its siblings' texts stand.
+        let (source, edited) = (open("align_in"), open("align_e"));
+        let edited_site = with_handle(&edited, 0xC29F);
+        let edited_name = arch(&edited, edited_site).face_name().unwrap().0;
+        let mut doc = source;
+        let site = with_handle(&doc, 0xC29F);
+        set_site_name(&mut doc, site, &edited_name).unwrap();
+        let node_count = read_site_node(&doc, node_of(&doc)).unwrap().sites.len();
+        stamp_of(&record_state(&doc, site), &record_state(&open("align_in"), with_handle(&open("align_in"), 0xC29F)), &record_state(&edited, edited_site), 1, "three-site record");
+        let node = node_state(&doc, node_of(&doc)).unwrap();
+        stamp_of(&node, &node_state(&open("align_in"), node_of(&open("align_in"))).unwrap(), &node_state(&edited, node_of(&edited)).unwrap(), node_count, "three-site node");
+        assert_eq!(node.texts, node_state(&edited, node_of(&edited)).unwrap().texts, "three-site node texts");
     }
 
     fn feature_line_with_edge_marker(marker: i32, keyed: bool) -> (CadDocument, Handle, i32) {
@@ -3001,6 +3696,42 @@ mod tests {
         // The site still takes members; the alignment keeps its edge.
         assert!(add_lot_line(&mut back, s, &[w(200.0, 0.0), w(300.0, 0.0), w(300.0, 50.0)], true, None).is_ok());
         assert_eq!(object(&back, Handle::new(container)).unwrap().site_members()[0], a.value());
+    }
+
+    #[test]
+    fn attached_lot_lines_keep_their_records() {
+        let w = |x: f64, y: f64| (Vector2::new(x, y), 0.0);
+        let mut doc = drawing();
+        let s = add_site(&mut doc, "Site 1", "").unwrap();
+        add_lot_line(&mut doc, s, &[w(0.0, 0.0), w(600.0, 0.0), w(600.0, 300.0), w(0.0, 300.0)], true, None).unwrap();
+        let slide = LotLineOptions { attach: Some((0.0, 0.0)), ..LotLineOptions::default() };
+        let (first, _) = add_lot_line_with(&mut doc, s, &[w(150.0, 0.0), w(150.0, 300.0)], false, None, &slide).unwrap();
+        let swing = LotLineOptions { attach: Some((-0.5, 4.0)), ..LotLineOptions::default() };
+        let (second, _) = add_lot_line_with(&mut doc, s, &[w(400.0, 0.0), w(300.0, 300.0)], false, None, &swing).unwrap();
+        let path = std::env::temp_dir().join(format!("civil-attached-{}.dwg", std::process::id()));
+        DwgWriter::write_to_file(&path, &doc).unwrap();
+        let mut back = DwgReader::from_file(&path).unwrap().read().unwrap();
+        let _ = std::fs::remove_file(&path);
+        let a = super::lot_line_attachment(&back, first).unwrap();
+        let b = super::lot_line_attachment(&back, second).unwrap();
+        assert_eq!((a.key, a.index, a.angle), (1, 1.0, 0.0));
+        assert_eq!((b.key, b.index, b.angle), (2, 4.0, -0.5));
+        // The records' references to the container are not members.
+        let members: Vec<usize> = back.objects.values().filter_map(|o| match o {
+            crate::objects::ObjectType::Arch(a) if a.owner.value() == s.value() && a.topology().is_some() => Some(a.site_members().len()),
+            _ => None,
+        }).collect();
+        assert_eq!(members, vec![3]);
+        // Moving the slide line keeps it attached at its new angle; a
+        // fixed line added later leaves both records as they are.
+        super::set_lot_line(&mut back, first, &[(vec![w(100.0, 0.0), w(200.0, 300.0)], false)], Some(0.3)).unwrap();
+        add_lot_line(&mut back, s, &[w(0.0, 150.0), w(50.0, 150.0)], false, None).unwrap();
+        let a = super::lot_line_attachment(&back, first).unwrap();
+        assert_eq!((a.key, a.angle), (1, 0.3));
+        assert_eq!(super::lot_line_attachment(&back, second).map(|b| b.key), Some(2));
+        // Without an angle it turns fixed.
+        super::set_lot_line(&mut back, second, &[(vec![w(400.0, 0.0), w(400.0, 300.0)], false)], None).unwrap();
+        assert!(super::lot_line_attachment(&back, second).is_none());
     }
 
     #[test]

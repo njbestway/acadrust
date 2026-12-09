@@ -37,8 +37,8 @@ use super::bits::Bits;
 use crate::types::Vector2;
 
 /// How a vertical curve is given.
-#[derive(Clone, Copy)]
-enum CurveDef {
+#[derive(Debug, Clone, Copy)]
+pub(super) enum CurveDef {
     ParabolaLength(f64),
     ParabolaK(f64),
     ParabolaRadius(f64),
@@ -61,8 +61,8 @@ enum CurveDef {
     ParabolaFloatingGrade(Vector2, f64),
 }
 
-#[derive(Clone, Copy)]
-enum Entity {
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Entity {
     Tangent(Vector2, Vector2),
     /// A tangent leaving the curve before towards a point, or (`None`)
     /// touching the curves on both sides.
@@ -70,22 +70,28 @@ enum Entity {
     Curve(CurveDef),
 }
 
-struct Record {
+pub(super) struct Record {
     /// Kind prefix and constraint code.
-    code: (u32, i32),
-    id: i32,
-    previous: i32,
-    next: i32,
-    entity: Entity,
+    pub(super) code: (u32, i32),
+    pub(super) id: i32,
+    pub(super) previous: i32,
+    pub(super) next: i32,
+    pub(super) entity: Entity,
+    /// The `BL` a curve's parameters open with (0 in older records, 1 in
+    /// current ones).
+    pub(super) opener: i32,
+    /// The 3 bits of a parabola's tail between the zero word and its
+    /// minimum K values ("010" written).
+    pub(super) form_bits: Option<String>,
     /// Crest (`true`) or sag where the record says.
-    crest: Option<bool>,
+    pub(super) crest: Option<bool>,
     /// A parabola's K (`0x2000`) or radius (`0x2002`) code and value as
     /// stored, for the forms that store one beside its points.
-    stored: Option<(i32, f64)>,
+    pub(super) stored: Option<(i32, f64)>,
     /// A parabola's minimum K values from the list (-1 read as `None`).
-    minimum_k: Option<[Option<f64>; 3]>,
+    pub(super) minimum_k: Option<[Option<f64>; 3]>,
     /// Where the fields this crate reads end.
-    end: usize,
+    pub(super) end: usize,
 }
 
 /// `a` of a parabola (elevation'' = 2a) from K or a radius (R = 100 K).
@@ -138,33 +144,37 @@ fn record_at(data: &[u8], pos: usize, end: usize) -> Option<Record> {
     // A curve's parameters open with a `BL` that is 0 in older records and
     // 1 in current ones (WR02); 0 has the same bits as the `BD 0` it was
     // read as.
-    let zero = |bits: &mut Bits| matches!(bits.bit_long()?, 0 | 1).then_some(());
+    let zero = |bits: &mut Bits| {
+        let v = bits.bit_long()?;
+        matches!(v, 0 | 1).then_some(v)
+    };
     let mut crest = None;
     let mut stored = None;
+    let mut opener = 0;
     let entity = match (prefix, constraint) {
         (2, 0) => Entity::Tangent(point(&mut bits)?, point(&mut bits)?),
         (2, 4) => Entity::Dependent(Some(point(&mut bits)?)),
         (2, 9) => Entity::Dependent(None),
         (6, 0 | 2) => {
-            zero(&mut bits)?;
+            opener = zero(&mut bits)?;
             let v = positive(bits.bit_double()?)?;
             Entity::Curve(if constraint == 0 { CurveDef::ParabolaLength(v) } else { CurveDef::ParabolaK(v) })
         }
         (6, 9) => {
-            zero(&mut bits)?;
+            opener = zero(&mut bits)?;
             Entity::Curve(CurveDef::ParabolaRadius(positive(bits.bit_double()?)?))
         }
         // `BL 0, 2RD point, BL 0, 3 bits 010, 3 x BD -1` (WV03).
         (6, 7) => {
-            zero(&mut bits)?;
+            opener = zero(&mut bits)?;
             Entity::Curve(CurveDef::ParabolaThrough(point(&mut bits)?))
         }
         (6, 11) => {
-            zero(&mut bits)?;
+            opener = zero(&mut bits)?;
             Entity::Curve(CurveDef::ParabolaThreePoints([point(&mut bits)?, point(&mut bits)?, point(&mut bits)?]))
         }
         (6, 12) => {
-            zero(&mut bits)?;
+            opener = zero(&mut bits)?;
             let (a, b) = (point(&mut bits)?, point(&mut bits)?);
             let at_end = bits.bit_long()?;
             let grade = bits.bit_double().filter(|g| g.is_finite())? / 100.0;
@@ -172,7 +182,7 @@ fn record_at(data: &[u8], pos: usize, end: usize) -> Option<Record> {
             Entity::Curve(CurveDef::ParabolaTwoPointsGrade(a, b, at_end == 1, grade))
         }
         (6, 13) => {
-            zero(&mut bits)?;
+            opener = zero(&mut bits)?;
             let (a, b) = (point(&mut bits)?, point(&mut bits)?);
             let flag = bits.bit_long()?;
             crest = sag_or_crest(flag);
@@ -183,7 +193,7 @@ fn record_at(data: &[u8], pos: usize, end: usize) -> Option<Record> {
             Entity::Curve(CurveDef::ParabolaTwoPoints(a, b, k))
         }
         (6, 32) => {
-            zero(&mut bits)?;
+            opener = zero(&mut bits)?;
             let through = point(&mut bits)?;
             crest = sag_or_crest(bits.bit_long()?);
             let param = bits.bit_long()?;
@@ -193,7 +203,7 @@ fn record_at(data: &[u8], pos: usize, end: usize) -> Option<Record> {
             Entity::Curve(CurveDef::ParabolaFloating(through, a))
         }
         (6, 34) => {
-            zero(&mut bits)?;
+            opener = zero(&mut bits)?;
             let through = point(&mut bits)?;
             (bits.bit_long()? == 1).then_some(())?;
             let grade = bits.bit_double().filter(|g| g.is_finite())? / 100.0;
@@ -220,6 +230,8 @@ fn record_at(data: &[u8], pos: usize, end: usize) -> Option<Record> {
         entity,
         crest,
         stored,
+        opener,
+        form_bits: None,
         minimum_k: None,
         end: bits.pos,
     })
@@ -539,6 +551,7 @@ fn record_list_at(data: &[u8], pos: usize, end: usize) -> Option<(Vec<Record>, u
         if crest_after {
             record.crest = Some(sag_or_crest(b.bit_long()?)?);
             (b.bit_long()? == 0).then_some(())?;
+            record.form_bits = Some((0..3).map(|i| char::from(b'0' + (data[(b.pos + i) / 8] >> (7 - (b.pos + i) % 8) & 1))).collect());
             b.pos += 3;
         } else {
             b.bit_double()?;
@@ -607,8 +620,8 @@ fn section(data: &[u8], start: usize, end: usize) -> Option<(usize, usize)> {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ProfileHeader {
     /// The kind word: 0 design, 7 and 0x47 sampled, 5 sampled in pieces at
-    /// an offset, 0x102 offset profile, 0x202 curb return (see
-    /// [`Self::form`]).
+    /// an offset, 0x24 imported from a file, 0x102 offset profile, 0x202
+    /// curb return (see [`Self::form`]).
     pub kind: i32,
     /// The first `BD` after the kind word.
     pub start_station: f64,
@@ -630,6 +643,9 @@ pub enum ProfileForm {
     Sampled,
     /// 5: sampled in pieces at an offset.
     SampledInPieces,
+    /// 0x24: imported from a file (a LandXML `ProfSurf`); Civil 3D's
+    /// `ProfileType.File`.
+    File,
     /// 0x102.
     Offset,
     /// 0x202.
@@ -645,11 +661,63 @@ impl ProfileHeader {
             0 => ProfileForm::Design,
             7 | 0x47 => ProfileForm::Sampled,
             5 => ProfileForm::SampledInPieces,
+            0x24 => ProfileForm::File,
             0x102 => ProfileForm::Offset,
             0x202 => ProfileForm::CurbReturn,
             other => ProfileForm::Other(other),
         }
     }
+}
+
+/// The 10 design-criteria bits a profile record holds before its entity
+/// list, read where [`section`] finds them (an update carries them: they
+/// are the profile's design-criteria check boxes, not its geometry).
+pub(super) fn criteria_bits(data: &[u8], start: usize, end: usize) -> Option<[bool; 10]> {
+    let (at, _) = section(data, start, end)?;
+    let mut bits = Bits::new(data, at, end);
+    let mut out = [false; 10];
+    for v in out.iter_mut() {
+        *v = bits.bit()?;
+    }
+    Some(out)
+}
+
+/// A profile record's class keys with their parsed values, in stored
+/// order (an update re-emits them).
+pub(super) fn keys_with_values(data: &[u8], start: usize, end: usize) -> Option<Vec<(u32, super::alignment::KeyValue)>> {
+    let mut bits = Bits::new(data, start, end);
+    (super::alignment::class_header(&mut bits)? == super::alignment::KEYED).then_some(())?;
+    let n = usize::try_from(bits.bits_value(8)?).ok()?;
+    (0..n).map(|_| super::alignment::read_key(&mut bits)).collect()
+}
+
+/// The class keys' closing `BL` of a profile record (the create form
+/// writes 0; the application's 2027 records carry a value).
+pub(super) fn keys_closer(data: &[u8], start: usize, end: usize) -> Option<String> {
+    let mut bits = Bits::new(data, start, end);
+    (super::alignment::class_header(&mut bits)? == super::alignment::KEYED).then_some(())?;
+    for _ in 0..bits.bits_value(8)? {
+        super::alignment::key(&mut bits)?;
+    }
+    let at = bits.pos;
+    bits.bit_long()?;
+    Some((at..bits.pos).map(|i| char::from(b'0' + (data[i / 8] >> (7 - i % 8) & 1))).collect())
+}
+
+/// The 138 bits between a profile record's class keys (their closer
+/// included, see [`keys_closer`]) and its kind word (`65` bits, a `BD`,
+/// `7` bits; the application's vary inside the slot — see
+/// [`surface_chain`]). An update carries them: the slot is app-private
+/// save-state of constant length.
+pub(super) fn pre_kind_slot(data: &[u8], start: usize, end: usize) -> Option<String> {
+    let mut bits = Bits::new(data, start, end);
+    super::alignment::class_keys(&mut bits)?;
+    let at = bits.pos;
+    // `65` bits, a `BD` (its stored form varies in length), `7` bits.
+    bits.pos += 65;
+    bits.bit_double()?;
+    bits.pos += 7;
+    (bits.pos <= end).then(|| (at..bits.pos).map(|i| char::from(b'0' + (data[i / 8] >> (7 - i % 8) & 1))).collect())
 }
 
 /// The header fields of a profile record whose section reads (see
@@ -677,7 +745,7 @@ pub(super) fn header(data: &[u8], start: usize, end: usize) -> Option<ProfileHea
 /// several, and Civil 3D draws them all).
 /// The entity records as stored; `None` when the grammar refuses the
 /// section.
-fn records(data: &[u8], start: usize, end: usize) -> Option<Vec<Record>> {
+pub(super) fn records(data: &[u8], start: usize, end: usize) -> Option<Vec<Record>> {
     section(data, start, end).and_then(|(_, list)| match Bits::new(data, list, end).bit_long()? {
         0 => Some(Vec::new()),
         _ => record_list_at(data, list, end).map(|(records, _)| records),
@@ -1470,6 +1538,111 @@ fn view_frame_fields(data: &[u8], start: usize, end: usize) -> Option<ProfileVie
 pub(super) fn view_frame_stored(data: &[u8], start: usize, end: usize) -> Option<ProfileViewFrame> {
     view_frame_fields(data, start, end)
 }
+
+/// One band row of a profile view's bands table, read field by field (see
+/// [`view_frame_fields`]): the row's typed members and its band id word.
+/// The run and the two id lists the record keeps beside them are the
+/// application's save state and are not read.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ProfileViewBandRow {
+    /// Above the view (the flags word's below-view bit is its negation).
+    pub top: bool,
+    pub label_at_start: bool,
+    pub label_at_end: bool,
+    pub show_labels: bool,
+    /// Gap between the view (or the band before) and the band.
+    pub gap: f64,
+    pub weeding: f64,
+    /// 0 none, 1 both, 2 right, 3 left.
+    pub stagger: i32,
+    pub stagger_height: f64,
+    /// The record's band id word (1, 2, … at creation; the application
+    /// allocates new ids when it rebuilds rows).
+    pub id: i32,
+    /// The stored label intervals (the band style's, or the view grid's
+    /// where the application saved a grid-matched view).
+    pub major_interval: f64,
+    pub minor_interval: f64,
+    /// The row's band style, and the profiles it reads (hard and soft
+    /// references of the view, one row per band in the record's row
+    /// order).
+    pub style: u64,
+    pub profile1: u64,
+    pub profile2: u64,
+}
+
+/// The band rows of a view record, in the record's stored order, with
+/// each row's style and profile references from the view's typed
+/// references: `nb` x (the band's label group), soft 0, hard-owner 0, the
+/// view style, the alignment, `np` x (profile, profile style, hard 0),
+/// `nb` x (band style, data source, alignment, profile1, profile2), then
+/// six null tail references. `None` outside the record grammar or where
+/// the references are not this layout (a view whose graph draws network
+/// parts holds more).
+pub(super) fn view_band_rows(data: &[u8], start: usize, end: usize, refs: &[(u64, u8)]) -> Option<Vec<ProfileViewBandRow>> {
+    let mut b = Bits::new(data, start, end);
+    graph_head(&mut b)?;
+    let origin = |b: &mut Bits| -> Option<Vector2> {
+        let p = Vector2::new(b.bit_double()?, b.bit_double()?);
+        (p.x.is_finite() && p.y.is_finite() && b.bit_double()? == 0.0).then_some(p)
+    };
+    origin(&mut b)?;
+    for _ in 0..10 {
+        b.bit_double()?;
+    }
+    let items = usize::from(b.bits_value(8)?);
+    b.pos += 5 * items;
+    let count = usize::try_from(b.bit_long()?).ok()?;
+    let mut rows = Vec::new();
+    for _ in 0..count {
+        let gap = b.bit_double()?;
+        let flags = u32::try_from(b.bit_long()?).ok()?;
+        let weeding = b.bit_double()?;
+        let stagger = b.bit_long()?;
+        let height = b.bit_double()?;
+        b.pos += 258;
+        for _ in 0..2 {
+            for _ in 0..b.bit_long()? {
+                b.bit_long()?;
+            }
+        }
+        let id = b.bit_long()?;
+        let major = b.bit_double()?;
+        let minor = b.bit_double()?;
+        rows.push((gap, flags, weeding, stagger, height, id, major, minor));
+    }
+    let nb = count;
+    let rest = refs.len().checked_sub(10 + 6 * nb)?;
+    (rest % 3 == 0).then_some(())?;
+    let tail = refs.get(refs.len() - 6..)?;
+    for (r, kind) in tail.iter().zip([5u8, 5, 5, 5, 4, 5]) {
+        (r.1 == kind && r.0 == 0).then_some(())?;
+    }
+    let alignment = refs.get(nb + 3)?.0;
+    let base = refs.len() - 6 - 5 * nb;
+    rows.into_iter().enumerate().map(|(i, r)| {
+        let row = refs.get(base + 5 * i..base + 5 * i + 5)?;
+        (row[2].0 == alignment).then_some(())?;
+        Some(ProfileViewBandRow {
+            top: r.1 & 1 == 0,
+            label_at_start: r.1 & 0x10 != 0,
+            label_at_end: r.1 & 0x20 != 0,
+            show_labels: r.1 & 0x100 != 0,
+            gap: r.0,
+            weeding: r.2,
+            stagger: r.3,
+            stagger_height: r.4,
+            id: r.5,
+            major_interval: r.6,
+            minor_interval: r.7,
+            style: row[0].0,
+            profile1: row[3].0,
+            profile2: row[4].0,
+        })
+    }).collect()
+}
+
 
 /// Profile Locking settings of a profile, from the
 /// `AECC_NOTIFICATIONINFOS` object it owns.

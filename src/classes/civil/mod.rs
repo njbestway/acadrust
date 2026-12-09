@@ -38,8 +38,8 @@ mod view_frames;
 pub use alignment::{
     display_station, AlignmentAnchor, AlignmentCriteria, AlignmentElement, AlignmentType, OffsetParameters, OffsetRegion, WideningTransition, AlignmentElementKind, AlignmentPiece, BestFitPoint, DesignSpeed, GeometryPoint, SpiralShape,
     StationEquation, CriticalStationData, SuperelevationCurveData, SuperelevationView, KeyValue};
-pub use cogo::{CogoPoint, PointGroupClassification, PointGroupOverrides, PointOverrides, PropertyValue, UserProperty};
-pub use create::{add_segment_table, add_dem_grid_surface, dem_grid, add_empty_grid_surface, add_grid_volume_surface, add_tin_volume_surface, add_empty_tin_surface, add_tin_surface_with, add_assembly, add_pkt_subassembly, add_pkt_subassembly_on, PktSource, add_alignment, add_alignment_with_curves, add_offset_alignment, add_offset_alignment_with_widenings, Widening, add_alignment_of_kind, add_design_speeds, add_station_equations, add_superelevation, CriticalStation, CriticalStationKind, SuperelevationCurve, AlignmentKind, VertexCurve, add_corridor, add_corridor_with, add_cogo_point, create_cogo_point, point_creation_layer, point_creation_settings, set_point_creation_settings, PointCreationSettings, transformation_applied, NO_ELEVATION, add_intersection, add_point_group, add_point_group_query, add_profile, add_profile_entities, add_profile_with_curves, add_static_profile, add_surface_profile, add_surface_profile_with_chain, ProfileEntity, VerticalCurve, add_profile_view, add_profile_view_with_bands, add_profile_view_with_range, BandKind, BandStagger, ProfileViewBand, add_sample_line, add_sample_line_through, add_sample_line_group, add_sections, add_survey_figure, add_survey_figure_curved, add_mass_haul_line, add_section_view, add_site, add_alignment_on_site, add_feature_line, add_parcel, add_parcel_meeting, add_parcel_drawn_rings, add_parcel_segment_record, DrawnRing, add_parcel_without_segment, parcel_name, PARCEL_STYLE_NAME, PARCEL_NUMBER, add_feature_line_vertices, FeatureLineVertex, add_tin_surface, cogo_points, ensure_civil, feature_line_vertices, remove_cogo_point, set_cogo_point, set_cogo_point_name, set_point_group, set_point_group_draw_order, set_point_group_overrides, set_point_group_query, set_point_group_styles, point_group_query, Comparison, PointAttribute, PointQuery, QueryConstant, QueryExpression, add_lot_line, add_pipe, add_pipe_network, add_pipe_of_family, add_structure, add_structure_of_family, connect_pipe, set_network_part_name, network_part_families, add_pressure_appurtenance, add_pressure_arc_pipe, add_pressure_cross, add_pressure_fitting, add_pressure_network, add_pressure_part, add_pressure_pipe, add_pressure_pipe_of_size, add_pressure_tee, connect_pressure_parts, pressure_part_descriptions, add_profile_view_style, add_profile_view_with_style, add_offset_profile, add_section_view_group, add_profile_view_style_with, set_feature_line_vertices, set_cogo_point_label_style, add_label_style, add_point_label_style, label_style, LabelStyle, add_intersection_with, add_intersection_with_curb_returns, IntersectionOffsets, CURB_RETURN_MARGIN, add_curb_return, add_curb_return_with, add_curb_return_with_profile, CurbReturnProfile, CurbReturnCurve,add_point_choice_property, add_point_property, add_point_property_classification, point_properties, set_cogo_point_property, add_pipe_of_size, network_pipe_sizes, add_structure_of_size, network_structure_size_fields, StructureSizeChoice, add_intersection_with_curb_return_profiles, CurbReturnProfiles, add_section_data_band_label_group, add_alignment_label_group, AlignmentGroupLabel, AlignmentLabelGroup, AlignmentLabelGroupKind, LabelKeyValue, LabelOverrideProperty, LabelOverrideValue, auto_feature_line_vertices, add_tin_surface_with_hidden, add_tin_surface_hidden, add_tin_surface_copy, add_tin_surface_merged, MergeKeep, add_tin_surface_from_triangles, add_tin_surface_with_properties, add_tin_surface_with_crossing, name_counter, set_name_counter, SURFACE_NAMES, object_layer, command_surface_style, default_surface_style, SurfaceProperties, add_alignment_with_best_fit_regression, BestFitRegression, add_parcel_segment_label, write_feature_style_root,
+pub use cogo::{CogoPoint, LabelTextOverride, PointGroupClassification, PointGroupOverrides, PointOverrides, PropertyValue, UserProperty};
+pub use create::{dissolve_parcel_union, lot_line_pieces, parcel_at, remove_lot_line_piece, set_lot_line, lot_line_attachment, union_parcels, LotLinePiece, add_segment_table, add_dem_grid_surface, dem_grid, add_empty_grid_surface, set_subassembly_cells, SubassemblyUpdate, add_grid_volume_surface, add_tin_volume_surface, add_empty_tin_surface, add_tin_surface_with, add_assembly, add_pkt_subassembly, add_pkt_subassembly_on, PktSource, add_alignment, add_alignment_with_curves, add_offset_alignment, add_offset_alignment_with_widenings, Widening, add_alignment_of_kind, add_design_speeds, add_station_equations, add_superelevation, CriticalStation, CriticalStationKind, SuperelevationCurve, AlignmentKind, VertexCurve, add_corridor, add_corridor_with, set_corridor_region_stations, add_cogo_point, create_cogo_point, point_creation_layer, point_creation_settings, set_point_creation_settings, PointCreationSettings, transformation_applied, NO_ELEVATION, add_intersection, add_point_group, add_point_group_query, add_profile, add_profile_entities, add_profile_with_curves, add_static_profile, set_profile_pvis, add_surface_profile, add_surface_profile_with_chain, ProfileEntity, VerticalCurve, add_profile_view, add_profile_view_with_bands, add_profile_view_with_range, BandKind, BandStagger, ProfileViewBand, set_profile_view_band, set_profile_view_name, ProfileViewBandUpdate, add_sample_line, add_sample_line_through, add_sample_line_group, add_sections, set_sample_line_stations, SampleLineUpdate, add_survey_figure, add_survey_figure_curved, add_mass_haul_line, add_section_view, add_site, add_alignment_on_site, set_site_name, set_site_description, add_feature_line, add_parcel, add_parcel_meeting, add_parcel_drawn_rings, add_parcel_segment_record, DrawnRing, add_parcel_without_segment, parcel_name, PARCEL_STYLE_NAME, PARCEL_NUMBER, add_feature_line_vertices, FeatureLineVertex, add_tin_surface, cogo_points, ensure_civil, feature_line_vertices, remove_cogo_point, set_cogo_point, set_cogo_point_name, set_point_group, set_point_group_draw_order, set_point_group_overrides, set_point_group_query, set_point_group_styles, point_group_query, Comparison, PointAttribute, PointQuery, QueryConstant, QueryExpression, add_lot_line, add_lot_line_with, LotLineOptions, add_right_of_way, RightOfWay, RowCleanup, parcel_style_choices, ParcelStyleChoices, add_pipe, add_pipe_network, add_pipe_of_family, add_structure, add_structure_of_family, connect_pipe, set_network_part_name, network_part_families, set_structure_values, StructureValuesUpdate, set_pipe_values, PipeValuesUpdate, add_pressure_appurtenance, add_pressure_arc_pipe, add_pressure_cross, add_pressure_fitting, add_pressure_network, add_pressure_part, add_pressure_pipe, add_pressure_pipe_of_size, add_pressure_tee, connect_pressure_parts, pressure_part_descriptions, add_profile_view_style, add_profile_view_with_style, add_offset_profile, add_section_view_group, add_profile_view_style_with, set_feature_line_vertices, set_cogo_point_label_style, add_label_style, add_point_label_style, label_style, LabelStyle, add_intersection_with, add_intersection_with_curb_returns, IntersectionOffsets, CURB_RETURN_MARGIN, add_curb_return, add_curb_return_with, add_curb_return_with_profile, CurbReturnProfile, CurbReturnCurve,add_point_choice_property, add_point_property, add_point_property_classification, point_properties, set_cogo_point_property, add_pipe_of_size, network_pipe_sizes, add_structure_of_size, network_structure_size_fields, StructureSizeChoice, add_intersection_with_curb_return_profiles, CurbReturnProfiles, add_section_data_band_label_group, add_alignment_label_group, AlignmentGroupLabel, AlignmentLabelGroup, AlignmentLabelGroupKind, LabelKeyValue, LabelOverrideProperty, LabelOverrideValue, set_alignment_label_group, AlignmentLabelGroupUpdate, AlignmentUpdateLabel, auto_feature_line_vertices, add_tin_surface_with_hidden, add_tin_surface_hidden, add_tin_surface_boundary, add_tin_surface_breakline, add_tin_surface_point_file, add_tin_surface_copy, add_tin_surface_composite, rebuild_surfaces_pasting, rebuild_tin_surface, set_tin_surface_definitions, add_tin_surface_merged, MergeKeep, add_tin_surface_from_triangles, add_tin_surface_with_properties, add_tin_surface_with_crossing, name_counter, set_name_counter, SURFACE_NAMES, object_layer, command_surface_style, default_surface_style, SurfaceProperties, add_alignment_with_best_fit_regression, BestFitRegression, add_parcel_segment_label, write_feature_style_root,
     stormwater_component_versions, stormwater_model_context, stormwater_schema_root,
     StormWaterComponentContext, StormWaterComponentVersions, StormWaterModelContext,
     add_basic_analysis_parameters, add_depth_area_volume_table, add_volume_geometry_component, attach_mesh_data_schema, attach_pond_native_records, attach_stage_storage_design_table, add_connection_component, add_drainage_connector,
@@ -53,23 +53,26 @@ pub use section_bands::{BandKeyValue, SectionDataBandGroup, SectionDataBandLabel
 pub use label_style::{LabelArrowComponent, LabelBlockComponent, LabelBorder, LabelDraggedState, LabelIteratorComponent, LabelLeader, LabelLineComponent, LabelStyleSettings, LabelTextComponent, LabelTickComponent};
 pub use network::{PartField, PressurePipe, PressurePort};
 pub use parameters::{Parameter, ParameterValue};
-pub use profile::{CurveMinimumK, OffsetProfile, ProfileCriteria, ProfileForm, ProfileHeader, ProfileLocking, ProfilePiece, ProfileViewFrame, Pvi, StoredProfileDefinition, StoredProfileEntity};
-pub use parcel_segments::ParcelSegmentGeometry;
+pub use profile::{CurveMinimumK, OffsetProfile, ProfileCriteria, ProfileForm, ProfileHeader, ProfileLocking, ProfilePiece, ProfileViewBandRow, ProfileViewFrame, Pvi, StoredProfileDefinition, StoredProfileEntity};
+pub use parcel_segments::{ParcelEntry, ParcelSegmentGeometry};
 pub use segment_labels::{
-    GeneralSegmentAttached, GeneralSegmentBody, GeneralSegmentFigureAttached, GeneralSegmentScaffold, SegmentLabel, SegmentLabelKind, SegmentTable,
+    GeneralSegmentAttached, GeneralSegmentBody, GeneralSegmentFigureAttached, GeneralSegmentScaffold, ParcelSegmentLabelPlace, SegmentLabel, SegmentLabelKind, SegmentTable,
 };
 pub use sample_lines::{SampleLines, SampleLineVertices, SectionViewGroupPlot};
 pub use section::{MassHaulViewFrame, SectionGeometry, SectionViewFrame};
 pub use style::{DisplayComponent, Marker, ProfileViewAxisStyle, ProfileViewAxisTitle, ProfileViewGrid, ProfileViewGridLines, ProfileViewStyleSettings, ProfileViewTicks, ProfileViewTitle, ViewAxes, ViewAxis};
 pub use subassembly::{AssemblyLayout, Attachment, SubassemblyShape};
 pub use survey::{SurveyFigure, SurveyFigureGeometry, SvFigureCurveCache};
-pub use view_frames::{MatchLine, MatchLineGeometry, SheetGeometry, ViewFrame, ViewFrameGeometry};
-pub use topology::{FeatureStyleRoot, Topology, TopologyVertex};
+pub use view_frames::{MatchLine, MatchLineGeometry, SectionSheetFrame, SheetGeometry, ViewFrame, ViewFrameGeometry};
+pub use topology::{FeatureStyleRoot, LotLineAttachment, Topology, TopologyVertex};
 pub use grid::{grid_file_member, ElevationLimits, GridColumn, GridSurface, FILE_NODES};
 pub use tin::{TinBoundaryType, TinBreaklineType, TinCrossingElevation, TinDefinition, TinLines, TinOperation, TinSurface, TinTriangle, TinVertex};
 
 use super::arch::{ArchEntityData, ArchObject};
 pub(crate) use network::connector_count as network_connector_count;
+pub(crate) use network::{bd_at_span, pipe_slots, structure_slots, StructureSlots};
+pub(crate) use network::raw_at_span;
+pub(crate) use bits::Bits;
 use crate::types::Vector2;
 
 /// What a Civil 3D entity is.
@@ -468,6 +471,14 @@ impl ArchEntityData {
     /// A grid surface's definitions read the same way (a DEM file, a grid
     /// volume's comparison; none for an empty grid).
     pub fn tin_definitions(&self) -> Option<(Vec<TinDefinition>, bool)> {
+        self.tin_definitions_of().map(|(_, _, auto_rebuild, list)| (list, auto_rebuild))
+    }
+
+    /// [`ArchEntityData::tin_definitions`] with the record's own shape:
+    /// which of the three definitions-head forms the block was read
+    /// through, its elevation-range count, the filled definitions and
+    /// whether the surface rebuilds itself.
+    pub(super) fn tin_definitions_of(&self) -> Option<(tin::DefinitionsForm, usize, bool, Vec<TinDefinition>)> {
         let (data, start, end) = self.main_stream()?;
         let found = match self.civil_kind() {
             Some(CivilKind::TinSurface) => tin::definitions(data, start, end)?,
@@ -494,7 +505,7 @@ impl ArchEntityData {
             d.sources = refs.get(source..source + n)?.iter().map(|r| r.0).collect();
             source += n;
         }
-        Some((list, found.auto_rebuild))
+        Some((found.form, found.ranges, found.auto_rebuild, list))
     }
 
     /// Design elements of a Civil 3D alignment.
@@ -1072,6 +1083,43 @@ impl ArchEntityData {
         profile::header(data, start, end)
     }
 
+    /// The free vertical curve definitions at a layout profile's inner
+    /// PVIs, in station order, one entry per inner PVI
+    /// ([`VerticalCurve::None`] where it has no curve): the values
+    /// [`crate::classes::civil::set_profile_pvis`] takes. `None` when the
+    /// entities are not that form: another kind, or a curve the free
+    /// forms cannot name (a fixed or floating curve of an
+    /// entity-by-entity profile, a floating or free tangent).
+    pub fn profile_vertical_curves(&self) -> Option<Vec<crate::classes::civil::VerticalCurve>> {
+        use crate::classes::civil::{StoredProfileDefinition as D, VerticalCurve};
+        let stored = self.profile_stored_entities()?;
+        // The record lists the tangents first, then a curve per inner PVI
+        // that has one (its links name the tangents it joins).
+        let (tangents, curves): (Vec<_>, Vec<_>) = stored.into_iter().partition(|e| matches!(e.definition, D::Tangent { .. }));
+        (curves.len() < tangents.len()).then_some(())?;
+        let mut out: Vec<VerticalCurve> = vec![VerticalCurve::None; tangents.len().saturating_sub(1)];
+        for c in curves {
+            // The curve for inner PVI `j` (the (j + 1)st of the inner PVIs)
+            // names tangent id j + 1 before it.
+            let j = c.previous.checked_sub(1).filter(|j| *j >= 0 && (*j as usize) < out.len())? as usize;
+            let at = match c.definition {
+                D::ParabolaLength(v) => VerticalCurve::Parabola(v),
+                D::ParabolaK(v) => VerticalCurve::ParabolaK(v),
+                D::ParabolaRadius(v) => VerticalCurve::ParabolaRadius(v),
+                D::ParabolaThrough(p) => VerticalCurve::ParabolaThrough(p),
+                D::CircularLength(v) => VerticalCurve::CircularLength(v),
+                D::CircularRadius(v) => VerticalCurve::Circular(v),
+                D::CircularThrough(p) => VerticalCurve::CircularThrough(p),
+                D::Asymmetric { before, after } => VerticalCurve::Asymmetric { before, after },
+                _ => return None,
+            };
+            // One curve per inner PVI: two at one would not read back.
+            (out[j] == VerticalCurve::None).then_some(())?;
+            out[j] = at;
+        }
+        Some(out)
+    }
+
     /// The alignment a profile belongs to.
     pub fn profile_alignment(&self) -> Option<u64> {
         (self.civil_kind() == Some(CivilKind::Profile)).then_some(())?;
@@ -1167,6 +1215,18 @@ impl ArchEntityData {
         }
         let (data, start, end) = self.main_stream()?;
         profile::view_frame_stored(data, start, end)
+    }
+    /// The bands of a Civil 3D profile view's bands table, in the record's
+    /// stored row order, each with its style and profile references (see
+    /// [`profile::ProfileViewBandRow`]). `None` outside the record
+    /// grammar or where the view's references are not the layout this
+    /// crate writes.
+    pub fn profile_view_bands(&self) -> Option<Vec<profile::ProfileViewBandRow>> {
+        if self.civil_kind() != Some(CivilKind::ProfileView) {
+            return None;
+        }
+        let (data, start, end) = self.main_stream()?;
+        profile::view_band_rows(data, start, end, &self.typed_handles())
     }
 
     /// Baseline and feature lines of a Civil 3D corridor as (station, world
@@ -1405,6 +1465,42 @@ impl ArchEntityData {
         let n = b.bit_long()?;
         (1..=64).contains(&n).then_some(())?;
         Some((number, (0..n).map(|_| b.bit_long()).collect::<Option<_>>()?))
+    }
+
+    /// A parcel's number and its parts: one for a parcel of its own, one
+    /// more for each parcel a parcel union joined to it, in the order they
+    /// were joined. Each part keeps the label location the joined parcel
+    /// had and the faces it covers:
+    ///
+    /// ```text
+    /// ... BL 80 or 112, BL k, k x {3BD label location, BL 2, BL n,
+    ///   n x BL face}, BL 0, B 0, BS 0x04BE
+    /// ```
+    ///
+    /// (D1, U1: a union of two parcels lists the destination's own part,
+    /// then the joined one's.)
+    pub fn parcel_entries(&self) -> Option<(i32, Vec<ParcelEntry>)> {
+        self.parcel_site()?;
+        let mut b = self.parcel_fields()?;
+        let number = b.bit_long()?;
+        b.bit_long()?;
+        b.bit_long()?;
+        for _ in 0..4 {
+            b.bit_double()?;
+        }
+        matches!(b.bit_long()?, 80 | 112).then_some(())?;
+        let k = b.bit_long()?;
+        (1..=1024).contains(&k).then_some(())?;
+        let mut entries = Vec::new();
+        for _ in 0..k {
+            let label = Vector2::new(b.bit_double()?, b.bit_double()?);
+            b.bit_double()?;
+            (b.bit_long()? == 2).then_some(())?;
+            let n = b.bit_long()?;
+            (1..=64).contains(&n).then_some(())?;
+            entries.push(ParcelEntry { label, faces: (0..n).map(|_| b.bit_long()).collect::<Option<_>>()? });
+        }
+        Some((number, entries))
     }
 
     /// Where a parcel's own fields start: past the class header and its
@@ -1722,6 +1818,21 @@ impl ArchEntityData {
         view_frames::sheet_geometry(data, start, end, &graphic)
     }
 
+    /// The frame rectangle a section sheet (`AECC_SHEET` of a section-view
+    /// production run) record keeps in its graphic-image section — the
+    /// cell a section view belongs to by its origin; see
+    /// [`view_frames::SectionSheetFrame`]. Reads both known sheet forms:
+    /// the one-chain closed walk of a section-view run's sheets, and the
+    /// two-chain plan-production form [`Self::sheet_geometry`] reads.
+    pub fn section_sheet_frame(&self) -> Option<view_frames::SectionSheetFrame> {
+        if self.dxf_name != "AECC_SHEET" {
+            return None;
+        }
+        let graphic = super::arch::decode::entity_graphic_data(self)?;
+        let (data, start, end) = self.main_stream()?;
+        view_frames::section_sheet_frame(data, start, end, &graphic)
+    }
+
     /// A match line (`AECC_MATCHLINE`) between two view frames: its name,
     /// its view frame group and the frames on its sides.
     pub fn match_line(&self) -> Option<view_frames::MatchLine> {
@@ -1897,6 +2008,17 @@ impl ArchEntityData {
         let handles = self.decode().handles;
         let (data, start, end) = self.main_stream()?;
         segment_labels::label(kind, data, start, end, &handles)
+    }
+
+    /// Where an attached parcel segment label (`AECC_PARCEL_SEGMENT_LABEL`)
+    /// sits: its lot line segment, the fraction along it and its anchor;
+    /// see [`segment_labels::ParcelSegmentLabelPlace`].
+    pub fn parcel_segment_label_place(&self) -> Option<ParcelSegmentLabelPlace> {
+        if self.dxf_name != "AECC_PARCEL_SEGMENT_LABEL" {
+            return None;
+        }
+        let (data, start, end) = self.main_stream()?;
+        segment_labels::parcel_body(data, start, end)
     }
 
     /// What a parcel segment table (`AECC_PARCEL_SEGMENT_TABLE`) record
@@ -2183,7 +2305,8 @@ impl ArchObject {
         let Some(site) = refs.iter().position(|h| *h == self.owner.value()) else {
             return Vec::new();
         };
-        refs[..site].iter().copied().filter(|h| *h != 0).collect()
+        // An attached lot line's record refers to the container itself.
+        refs[..site].iter().copied().filter(|h| *h != 0 && *h != self.handle.value()).collect()
     }
 
     /// Target and projection settings of a Civil 3D grading criteria

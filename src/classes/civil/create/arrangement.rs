@@ -69,6 +69,11 @@ pub(super) struct Face {
 }
 
 impl Face {
+    /// The face's area (its boundary loops, arcs flattened).
+    pub(super) fn area(&self) -> f64 {
+        loop_area_abs(&self.loops)
+    }
+
     /// The face's boundary as closed vertex rings (one per loop, each
     /// ring's first point repeated at the end; arcs come flattened),
     /// counterclockwise — the direction the record's topology reads back
@@ -189,7 +194,11 @@ fn segment_count(e: &EdgeState) -> usize {
 }
 
 fn near(a: Vector2, b: Vector2) -> bool {
-    (a - b).length() <= 1e-8 * (1.0 + a.x.abs().max(a.y.abs()))
+    // A survey translation can add rounding error, but must not increase the
+    // geometric join distance enough to merge separately authored points.
+    let magnitude = a.x.abs().max(a.y.abs()).max(b.x.abs()).max(b.y.abs());
+    let roundoff = 8.0 * f64::EPSILON * magnitude;
+    (a - b).length() <= 1e-8 + roundoff
 }
 
 impl State {
@@ -1098,8 +1107,8 @@ impl Arrangement {
 /// a notch up (WP18), a diagonal side to where the side stops mattering
 /// (WP19). A middle off a triangle gives its centroid (WP17).
 // ponytail: the slide samples 4096 points along each line, then refines;
-// other faces whose middle is off the face take the middle of the widest
-// run of the horizontal line through it.
+// a face whose middle is off it and whose two lines through the middle
+// miss it takes the middle of the widest run of the horizontal line.
 fn label_point(s: &State, loops: &[Vec<Half>]) -> Vector2 {
     let ends: Vec<(Vector2, Vector2, f64)> = loops.iter().flatten().map(|h| (s.nodes[h.0].0, s.nodes[h.1].0, h.2)).collect();
     let Some(first) = ends.first() else { return Vector2::new(0.0, 0.0) };
@@ -1111,13 +1120,6 @@ fn label_point(s: &State, loops: &[Vec<Half>]) -> Vector2 {
     let triangle = ends.len() == 3;
     if triangle && ends.iter().any(|e| e.2 != 0.0) {
         return curved_triangle_label(&ends).unwrap_or(c);
-    }
-    if !face_holds(&pieces, c) && !triangle {
-        let halves: Vec<(Vector2, Vector2)> = pieces.iter().flatten().copied().collect();
-        let mut xs: Vec<f64> = halves.iter().filter(|(a, b)| (a.y <= c.y) != (b.y <= c.y)).map(|(a, b)| a.x + (c.y - a.y) * (b.x - a.x) / (b.y - a.y)).collect();
-        xs.sort_by(f64::total_cmp);
-        let runs: Vec<(f64, f64)> = xs.chunks_exact(2).map(|r| (r[0], r[1])).collect();
-        return runs.iter().max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0))).map_or(c, |r| Vector2::new((r.0 + r.1) / 2.0, c.y));
     }
     let depth = |p: Vector2| if face_holds(&pieces, p) { distance(&pieces, p) } else { -1.0 };
     let tol = 1e-12 * scale;
@@ -1175,6 +1177,21 @@ fn label_point(s: &State, loops: &[Vec<Half>]) -> Vector2 {
     }
     best.unwrap_or((depth(c), c))
     };
+    if !face_holds(&pieces, c) && !triangle {
+        // The slide finds the label from a middle off the face too
+        // (measured: a right-of-way strip between a parcel's side lines,
+        // its fillets and the offset line, whose extents' middle (50, 120)
+        // lies on its own offset edge, is labelled at (50, 110)).
+        let (d, p) = slide();
+        if d > 0.0 {
+            return p;
+        }
+        let halves: Vec<(Vector2, Vector2)> = pieces.iter().flatten().copied().collect();
+        let mut xs: Vec<f64> = halves.iter().filter(|(a, b)| (a.y <= c.y) != (b.y <= c.y)).map(|(a, b)| a.x + (c.y - a.y) * (b.x - a.x) / (b.y - a.y)).collect();
+        xs.sort_by(f64::total_cmp);
+        let runs: Vec<(f64, f64)> = xs.chunks_exact(2).map(|r| (r[0], r[1])).collect();
+        return runs.iter().max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0))).map_or(c, |r| Vector2::new((r.0 + r.1) / 2.0, c.y));
+    }
     let (slid_depth, slid) = slide();
     if !triangle {
         return slid;
@@ -1256,6 +1273,26 @@ fn curved_triangle_label(ends: &[(Vector2, Vector2, f64)]) -> Option<Vector2> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn survey_crest_site_keeps_parallel_nodes_and_shares_exact_endpoints() {
+        for origin in [Vector2::new(0.0, 0.0), Vector2::new(500_000.0, 1_500_000.0)] {
+            let toe = [(origin, None), (origin + Vector2::new(8.0, 0.0), None)];
+            let crest = [
+                (origin + Vector2::new(0.0, 0.01), None),
+                (origin + Vector2::new(8.0, 0.01), None),
+            ];
+            let extension = [crest[1], (origin + Vector2::new(12.0, 0.01), None)];
+            let members = [(&toe, &[0.0, 0.0]), (&crest, &[2.0, 2.0]), (&extension, &[2.0, 2.0])]
+                .map(|(path, elevations)| Input {
+                    path, elevations, closed: false, feature_line: true, lot_line: false,
+                });
+            let result = build(&members).unwrap();
+            assert_eq!(result.nodes.len(), 5, "site around {origin:?}");
+            assert_ne!(result.edges[0].vertices[1].node, result.edges[1].vertices[1].node);
+            assert_eq!(result.edges[1].vertices[1].node, result.edges[2].vertices[0].node);
+        }
+    }
 
     fn label(points: &[(f64, f64)]) -> Vector2 {
         let path: Vec<(Vector2, Option<f64>)> = points.iter().map(|p| (Vector2::new(p.0, p.1), None)).collect();
