@@ -31,6 +31,7 @@ use super::support::*;
 use crate::error::DxfError;
 use crate::types::Handle;
 use crate::CadDocument;
+use std::fmt::Write as _;
 
 /// The verbatim parts of a source grading record: everything the writer
 /// cannot derive. Extracted from a record the application wrote (the
@@ -110,7 +111,7 @@ fn pool_head_bits(head: &[(u8, u32); 4]) -> String {
     let mut b = String::with_capacity(137);
     b.push_str(POOL_HEAD_PREFIX);
     for (tag, value) in head {
-        b.push_str(&format!("{tag:04b}{value:028b}"));
+        write!(b, "{tag:04b}{value:028b}").unwrap();
     }
     b.push_str(POOL_HEAD_SUFFIX);
     b
@@ -284,7 +285,7 @@ mod tests {
         assert!(skeleton(&bits, 3, &[1, 2, 3], None, [1, 1, 12]).validate().is_err());
         assert!(skeleton(&bits, 1, &[], None, [1, 1, 12]).validate().is_err());
         assert!(skeleton(&bits, 2, &[1, 2], None, [1, 1, 12]).validate().is_err());
-        assert!(skeleton(&bits, 1, &[1], None, [2, 1, 1]).validate().is_ok());
+        skeleton(&bits, 1, &[1], None, [2, 1, 1]).validate().unwrap();
         assert!(skeleton(&bits, 1, &[1], None, [2, 1, 2]).validate().is_err());
         assert!(skeleton(&bits, 1, &[1], None, [2, 1, 3]).validate().is_err());
         assert!(skeleton(&bits, 1, &[1], None, [3, 1, 1]).validate().is_err());
@@ -299,7 +300,7 @@ mod tests {
             1, &[139], None, [1, 1, 12],
         );
         let made = add_grading_minimal(&mut doc, crate::types::Handle::new(0x78), crate::types::Handle::NULL, &skel, [0.0; 3], None);
-        assert!(made.is_err());
+        made.unwrap_err();
     }
 
     /// The pool head is the recorded census constant: the framing-ok
@@ -310,7 +311,7 @@ mod tests {
     #[test]
     fn pool_head_is_the_recorded_constant() {
         let skel = GradingSkeleton::pool();
-        assert!(skel.validate().is_ok());
+        skel.validate().unwrap();
         assert_eq!(skel.head_bits.len(), 137);
         assert_eq!(&skel.head_bits[..4], POOL_HEAD_PREFIX);
         assert_eq!(&skel.head_bits[132..], POOL_HEAD_SUFFIX);
@@ -356,7 +357,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("civil-grading-pool-{}.dwg", std::process::id()));
         crate::io::dwg::DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = crate::io::dwg::DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let mut found = 0;
         for e in back.entities() {
             if let crate::entities::EntityType::Extended(x) = e {
@@ -388,7 +389,7 @@ mod tests {
         let mut doc = CadDocument::new();
         doc.version = crate::types::DxfVersion::AC1032;
         let made = add_grading_minimal(&mut doc, crate::types::Handle::new(0x78), crate::types::Handle::NULL, &GradingSkeleton::pool(), [0.0; 3], None);
-        assert!(made.is_err());
+        made.unwrap_err();
     }
 
     /// A written grading round-trips, decodes, and its class stream is
@@ -406,7 +407,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("civil-grading-min-{}.dwg", std::process::id()));
         crate::io::dwg::DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = crate::io::dwg::DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let mut found = 0;
         for e in back.entities() {
             if let crate::entities::EntityType::Extended(x) = e {
@@ -439,11 +440,11 @@ mod tests {
             let bs = |v: i16, b: &mut String| match v {
                 0 => b.push_str("10"),
                 256 => b.push_str("11"),
-                v if v > 0 && v < 256 => b.push_str(&format!("01{v:08b}")),
-                v => {
+                _ if v > 0 && v < 256 => write!(b, "01{v:08b}").unwrap(),
+                _ => {
                     b.push_str("00");
                     for x in v.to_le_bytes() {
-                        b.push_str(&format!("{x:08b}"));
+                        write!(b, "{x:08b}").unwrap();
                     }
                 }
             };
@@ -452,7 +453,7 @@ mod tests {
             }
             b.push_str("00");
             for x in crate::classes::civil::parcel_segments::SCHEMA.to_le_bytes() {
-                b.push_str(&format!("{x:08b}"));
+                write!(b, "{x:08b}").unwrap();
             }
             for v in [80i16, 0x1540, 0xC1C0u16 as i16] {
                 bs(v, &mut b);
@@ -470,18 +471,18 @@ mod tests {
         let bs = |v: i16, b: &mut String| match v {
             0 => b.push_str("10"),
             256 => b.push_str("11"),
-            v if v > 0 && v < 256 => b.push_str(&format!("01{v:08b}")),
-            v => {
+            _ if v > 0 && v < 256 => write!(b, "01{v:08b}").unwrap(),
+            _ => {
                 b.push_str("00");
                 for x in v.to_le_bytes() {
-                    b.push_str(&format!("{x:08b}"));
+                    write!(b, "{x:08b}").unwrap();
                 }
             }
         };
         let bd = |v: f64, b: &mut String| {
             b.push_str("00");
             for x in v.to_le_bytes() {
-                b.push_str(&format!("{x:08b}"));
+                write!(b, "{x:08b}").unwrap();
             }
         };
         for v in [80i16, 256, 0xC76Au16 as i16, 80, 80, 0] {
@@ -489,7 +490,7 @@ mod tests {
         }
         b.push_str("00");
         for x in crate::classes::civil::parcel_segments::SCHEMA.to_le_bytes() {
-            b.push_str(&format!("{x:08b}"));
+            write!(b, "{x:08b}").unwrap();
         }
         for v in [80i16, 0x1540, 0xC1C0u16 as i16] {
             bs(v, &mut b);

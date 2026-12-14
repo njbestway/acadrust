@@ -161,6 +161,13 @@ pub struct CompileOptions {
     /// specific viewport is still honored inside that viewport, and
     /// entities flagged invisible are still dropped. Defaults to `false`.
     pub include_hidden_layers: bool,
+    /// Compile the drawing as it plots: an entity whose layer is set not to
+    /// plot ([`Layer::is_plottable`](crate::tables::Layer::is_plottable)
+    /// false) or is `Defpoints`, which never plots, is skipped with reason
+    /// `layer {name} is not plotted`. The layer is the effective one, so
+    /// layer-0 geometry inside an insert follows the insert's layer.
+    /// Defaults to `false`: the on-screen view keeps those layers.
+    pub skip_non_plot_layers: bool,
     /// Stop compiling once the scene holds this many vertices (stroke points
     /// plus fill and picture triangle corners). Every entity reached after
     /// that is dropped and one [`SkippedEntity`] with reason
@@ -169,6 +176,13 @@ pub struct CompileOptions {
     /// The budget is checked before each entity, so one entity may overshoot
     /// it. `None`, the default, compiles everything.
     pub max_vertices: Option<usize>,
+    /// Most pattern lines one patterned hatch is drawn with. A denser hatch
+    /// (a fine pattern over a large boundary, which reads as a dark area
+    /// anyway) is drawn as a light fill of its area instead and listed in
+    /// [`Scene::fallbacks`], so one hatch cannot overshoot
+    /// [`Self::max_vertices`] by hundreds of thousands of segments. `None`,
+    /// the default, explodes up to a million lines.
+    pub max_hatch_pattern_lines: Option<usize>,
     /// Override of the linetypes of the resolved visual style, for the drawing
     /// and every layout viewport: `Some(true)` keeps them even when the style
     /// turns them off (shaded styles do: a converter that shades its solids
@@ -209,7 +223,9 @@ impl Default for CompileOptions {
             solid_style: SolidStyle::ShadedWithEdges,
             chord_tolerance: None,
             include_hidden_layers: false,
+            skip_non_plot_layers: false,
             max_vertices: None,
+            max_hatch_pattern_lines: None,
             linetypes: None,
             curve_samples: true,
             linetype_mode: LinetypeMode::Cut,

@@ -38,7 +38,7 @@ enum Tail {
 
 /// A node: `key`, its children `(key, record)` in stored order (each a
 /// soft ownership), `extra` references after them.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one argument per field of the record it writes")]
 fn node(doc: &mut CadDocument, dxf: &str, handle: Handle, owner: Handle, key: u32, children: &[(u32, Handle)], tail: Tail, extra: Vec<Ref>, strings: Vec<String>) -> Result<(), DxfError> {
     let mut refs: Vec<Ref> = children.iter().map(|c| soft_owner(c.1.value())).collect();
     refs.extend(extra);
@@ -132,7 +132,7 @@ pub(super) enum Value {
 
 /// Current time as a FILETIME (100 ns since 1601-01-01).
 pub(super) fn file_time() -> u64 {
-    let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() / 100).unwrap_or(0);
+    let unix = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_nanos() / 100).unwrap_or(0);
     (unix + 116_444_736_000_000_000) as u64
 }
 
@@ -315,7 +315,7 @@ pub(super) const POINT_STYLE_KEYS: [(u32, Value); 4] = [(0x0400_1008, Value::Tex
 /// 44 bits the same in every point style of the samples
 /// references after the triples: one empty hard pointer
 /// ```
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one argument per field of the record it writes")]
 fn point_style(doc: &mut CadDocument, handle: Handle, owner: Handle, id: i32, children: &[(i32, Handle)], layer: u64, by_block: u64, by_layer: u64, size: f64) -> Result<(), DxfError> {
     let plan = |index, visible| Component { index, visible, color: Color::ByBlock, lineweight: -2, linetype: by_block, scale: 1.0 };
     let other = Component { index: 0, visible: true, color: Color::ByBlock, lineweight: -1, linetype: by_layer, scale: 1.0 };
@@ -798,7 +798,7 @@ fn profile_style_keys(extension: u64) -> [(u32, Value); 30] {
 /// extension: the style layout with id 0, the users and the dates, one
 ///   profile component 12 (ByLayer), no class data
 /// ```
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one argument per field of the record it writes")]
 fn profile_style(doc: &mut CadDocument, handle: Handle, owner: Handle, id: i32, children: &[(i32, Handle)], own: u64, layer: u64, by_block: u64) -> Result<(), DxfError> {
     let extension = doc.allocate_handle();
     let c = |index: i32, color: Color, scale: f64| Component { index, visible: true, color, lineweight: -1, linetype: by_block, scale };

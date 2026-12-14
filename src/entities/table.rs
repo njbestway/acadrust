@@ -2255,12 +2255,14 @@ impl Table {
 
     /// Gets a cell at the given position.
     pub fn cell(&self, row: usize, col: usize) -> Option<&TableCell> {
-        self.rows.get(row).and_then(|r| r.cells.get(col))
+        let r = self.rows.get(row)?;
+        r.cells.get(col)
     }
 
     /// Gets a mutable cell at the given position.
     pub fn cell_mut(&mut self, row: usize, col: usize) -> Option<&mut TableCell> {
-        self.rows.get_mut(row).and_then(|r| r.cells.get_mut(col))
+        let r = self.rows.get_mut(row)?;
+        r.cells.get_mut(col)
     }
 
     /// Sets the text content of a cell.
@@ -2386,7 +2388,7 @@ impl Table {
 
     /// Removes a row.
     pub fn remove_row(&mut self, index: usize) -> Option<TableRow> {
-        if index < self.rows.len() {
+        (index < self.rows.len()).then(|| {
             let ranges = self
                 .canonical_merged_ranges()
                 .into_iter()
@@ -2417,15 +2419,13 @@ impl Table {
                 true
             });
             self.set_merged_ranges(ranges);
-            Some(removed)
-        } else {
-            None
-        }
+            removed
+        })
     }
 
     /// Removes a column.
     pub fn remove_column(&mut self, index: usize) -> Option<TableColumn> {
-        if index < self.columns.len() {
+        (index < self.columns.len()).then(|| {
             let ranges = self
                 .canonical_merged_ranges()
                 .into_iter()
@@ -2449,10 +2449,8 @@ impl Table {
                 }
             }
             self.set_merged_ranges(ranges);
-            Some(col)
-        } else {
-            None
-        }
+            col
+        })
     }
 
     /// Merges cells in the given range.

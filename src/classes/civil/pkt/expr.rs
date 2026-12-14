@@ -74,7 +74,7 @@ fn tokens(s: &str) -> Result<Vec<Tok>, DxfError> {
                 }
             }
             let t: String = c[st..i].iter().collect();
-            out.push(Tok::Num(t.parse().map_err(|_| fail(format!("number {t}")))?));
+            out.push(Tok::Num(t.parse().map_err(|_not_a_number| fail(format!("number {t}")))?));
         } else if ch == '"' {
             let st = i + 1;
             i = st;
@@ -128,14 +128,14 @@ fn num(v: &Value) -> Result<f64, DxfError> {
     match v {
         Value::Number(n) => Ok(*n),
         Value::Target(_, n) => Ok(*n),
-        v => Err(fail(format!("{v:?} is not a number"))),
+        _ => Err(fail(format!("{v:?} is not a number"))),
     }
 }
 
 fn truth(v: &Value) -> Result<bool, DxfError> {
     match v {
         Value::Bool(b) => Ok(*b),
-        v => Err(fail(format!("{v:?} is not a condition"))),
+        _ => Err(fail(format!("{v:?} is not a condition"))),
     }
 }
 
@@ -389,7 +389,7 @@ fn text(v: &Value) -> String {
         Value::Number(n) => n.to_string(),
         Value::Enum(_, n) => n.clone(),
         Value::Bool(b) => if *b { "True" } else { "False" }.into(),
-        v => format!("{v:?}"),
+        _ => format!("{v:?}"),
     }
 }
 
@@ -417,8 +417,8 @@ mod tests {
     use super::*;
     struct S;
     impl Scope for S {
-        fn get(&self, n: &str) -> Option<Value> {
-            match n.to_ascii_lowercase().as_str() {
+        fn get(&self, name: &str) -> Option<Value> {
+            match name.to_ascii_lowercase().as_str() {
                 "width" => Some(Value::Number(4.0)),
                 "side" => Some(Value::Enum(0, "Right".into())),
                 "left" => Some(Value::Enum(1, "Left".into())),
@@ -432,9 +432,9 @@ mod tests {
     #[test]
     fn refuses_expressions_nested_too_deep() {
         let deep = format!("[{}1{}]", "(".repeat(10_000), ")".repeat(10_000));
-        assert!(eval(&deep, &S).is_err());
-        assert!(eval(&format!("[{}1]", "-".repeat(10_000)), &S).is_err());
-        assert!(eval(&format!("[{}True]", "Not ".repeat(10_000)), &S).is_err());
+        eval(&deep, &S).unwrap_err();
+        eval(&format!("[{}1]", "-".repeat(10_000)), &S).unwrap_err();
+        eval(&format!("[{}True]", "Not ".repeat(10_000)), &S).unwrap_err();
         assert_eq!(number(&format!("[{}2{}]", "(".repeat(50), ")".repeat(50)), &S).unwrap(), 2.0);
     }
 
@@ -449,9 +449,9 @@ mod tests {
         assert_eq!(eval("[Side.Value]", &S).unwrap(), Value::Text("Right".into()));
         assert_eq!(eval("[Side = Left Or Not (Width < 3)]", &S).unwrap(), Value::Bool(true));
         assert_eq!(eval("[Side.Value = \"Right\" AndAlso SA.IsLayout]", &S).unwrap(), Value::Bool(true));
-        assert!(eval("[Side.ToString()]", &S).is_err());
-        assert!(eval("[Foo + 1]", &S).is_err());
-        assert!(eval("[Width.Bar]", &S).is_err());
-        assert!(eval("[Width +]", &S).is_err());
+        eval("[Side.ToString()]", &S).unwrap_err();
+        eval("[Foo + 1]", &S).unwrap_err();
+        eval("[Width.Bar]", &S).unwrap_err();
+        eval("[Width +]", &S).unwrap_err();
     }
 }

@@ -223,7 +223,7 @@ pub fn add_channel(doc: &mut CadDocument, origin: Vector3, outline: &[Vector3], 
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "the shared body of several public functions, which pass their arguments through")]
 fn add_stormwater(
     doc: &mut CadDocument,
     dxf: &str,
@@ -611,7 +611,8 @@ pub fn stormwater_schema_root(doc: &CadDocument) -> Vec<(String, crate::types::H
 
 /// The named-objects dictionary entry `key`, `None` without one.
 fn named_entry(doc: &CadDocument, key: &str) -> Option<crate::types::Handle> {
-    doc.named_objects_dictionary().and_then(|d| d.get(key))
+    let d = doc.named_objects_dictionary()?;
+    d.get(key)
 }
 
 /// The versioned component names of an `AECC_ENTITY_COMPONENT_VERSIONS`
@@ -689,7 +690,7 @@ mod tests {
         assert_eq!(bytes[0x0B], 0, "maintenance byte 0x0B must match the application's files");
         assert_eq!(bytes[0x12], 0, "maintenance byte 0x12 must match the application's files");
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
 
         let pond_data = arch_of(&back, pond);
         let sw = pond_data.stormwater().expect("pond does not decode");
@@ -730,13 +731,13 @@ mod tests {
     #[test]
     fn refuses_short_and_nonfinite_outlines() {
         let mut doc = drawing();
-        assert!(add_pond(&mut doc, Vector3::new(0.0, 0.0, 0.0), &outline(0.0)[..2], None, None).is_err());
+        add_pond(&mut doc, Vector3::new(0.0, 0.0, 0.0), &outline(0.0)[..2], None, None).unwrap_err();
         let mut nan = outline(0.0);
         nan[1].y = f64::NAN;
-        assert!(add_pond(&mut doc, Vector3::new(0.0, 0.0, 0.0), &nan, None, None).is_err());
-        assert!(add_pond(&mut doc, Vector3::new(0.0, 0.0, 0.0), &outline(0.0), None, Some("no-such-layer")).is_err());
+        add_pond(&mut doc, Vector3::new(0.0, 0.0, 0.0), &nan, None, None).unwrap_err();
+        add_pond(&mut doc, Vector3::new(0.0, 0.0, 0.0), &outline(0.0), None, Some("no-such-layer")).unwrap_err();
         // the class registers even on refusals
-        assert!(register(&mut doc, "AECC_POND").is_ok());
+        register(&mut doc, "AECC_POND").unwrap();
     }
 
     #[test]
@@ -823,7 +824,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("sw_tail_{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         for (handle, flags, keys, tail, recorded, what) in [
             (pond, 0b0011u8, POND_KEYS, POND_BODY_TAIL, 426usize, "pond"),
             (storage, 0b0010, STORAGE_KEYS, STORAGE_BODY_TAIL, 314, "storage"),
@@ -990,7 +991,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("sw_ctx_{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
 
         // The pond's context: dictionary, entries, the name, the version.
         let ctx = stormwater_model_context(&back, pond).expect("pond context missing");
@@ -1038,7 +1039,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("sw_bare_{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         assert_eq!(stormwater_model_context(&back, pond), None);
         assert!(stormwater_component_versions(&back).is_empty());
         assert!(stormwater_schema_root(&back).is_empty());

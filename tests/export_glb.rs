@@ -742,6 +742,7 @@ fn uvs_are_box_projected_in_metres() {
         let lane = values.iter().map(|uv| uv[lane] as f64);
         lane.clone().fold(f64::NEG_INFINITY, f64::max) - lane.fold(f64::INFINITY, f64::min)
     };
+    #[expect(clippy::iter_over_hash_type, reason = "each entry is checked on its own")]
     for (normal, values) in &faces {
         let mut spans = [span(values, 0), span(values, 1)];
         spans.sort_by(f64::total_cmp);
@@ -1343,7 +1344,7 @@ fn close_gaps_stays_fast_on_many_unsewn_faces() {
                 ..SceneGlbOptions::default()
             },
         );
-        let _ = done.send(repaired.report.gap_repair.unwrap());
+        done.send(repaired.report.gap_repair.unwrap()).unwrap();
     });
     let report = wait
         .recv_timeout(std::time::Duration::from_secs(30))
@@ -1553,7 +1554,7 @@ fn assembly_rejects_a_part_that_is_not_a_glb() {
         glb: Some(b"not a glb".to_vec()),
         ..AssemblyNode::default()
     };
-    assert!(assemble_glb(&root).is_err());
+    assemble_glb(&root).unwrap_err();
 }
 
 // ------------------------------------------------- material names from XDATA

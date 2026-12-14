@@ -1,6 +1,8 @@
 //! Export the exact valid stream fixtures used by the Rust regressions.
 
-#[allow(dead_code)]
+#![expect(clippy::print_stdout, reason = "a command-line program")]
+
+#[expect(dead_code, reason = "this example uses only the fixtures, not the tests around them")]
 #[path = "../tests/r12_entity_stream.rs"]
 mod stream_fixtures;
 
@@ -62,7 +64,10 @@ fn main() -> anyhow::Result<()> {
         DwgWriter::write_to_vec(&document)?,
     )?;
     inputs.push("shape-menu.dwg".into());
-    fs::write(output.join("inputs.txt"), inputs.join("\n") + "\n")?;
+    fs::write(
+        output.join("inputs.txt"),
+        format!("{}\n", inputs.join("\n")),
+    )?;
     println!(
         "Exported {} AC1009 fixtures to {}",
         inputs.len(),

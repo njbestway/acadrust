@@ -222,6 +222,7 @@ pub struct MTextData {
     pub background_scale: f64,
     pub background_color: Color,
     pub background_transparency: i32,
+    pub frame_fill_properties: bool,
     pub is_annotative: bool,
     pub column_type: i16,
     pub column_count: i32,
@@ -352,7 +353,7 @@ pub fn read_light(reader: &mut DwgMergedReader, photometric_mode: bool) -> Light
     let shadow_map_size = reader.read_bit_short();
     let shadow_map_softness = reader.read_byte();
 
-    let photometric_data = if photometric_mode && reader.read_bit() {
+    let photometric_data = (photometric_mode && reader.read_bit()).then(|| {
         let has_web_file = reader.read_bit();
         let web_file = reader.read_variable_text();
         let physical_intensity_method = reader.read_bit_short();
@@ -375,7 +376,7 @@ pub fn read_light(reader: &mut DwgMergedReader, photometric_mode: bool) -> Light
             *angle = reader.read_bit_double();
         }
         let glyph_display_type = reader.read_bit_short();
-        Some(LightPhotometricData {
+        LightPhotometricData {
             has_web_file,
             web_file,
             physical_intensity_method,
@@ -395,10 +396,8 @@ pub fn read_light(reader: &mut DwgMergedReader, photometric_mode: bool) -> Light
             web_flux,
             web_angles,
             glyph_display_type,
-        })
-    } else {
-        None
-    };
+        }
+    });
     LightData {
         class_version,
         name,
@@ -565,11 +564,8 @@ pub fn read_geo_position_marker(
     let mtext_visible = reader.read_bit();
     let text_alignment = reader.read_byte();
     let enable_frame_text = reader.read_bit();
-    let embedded_mtext = if enable_frame_text {
-        Some(read_embedded_mtext(reader, version, dxf_version))
-    } else {
-        None
-    };
+    let embedded_mtext =
+        enable_frame_text.then(|| read_embedded_mtext(reader, version, dxf_version));
     GeoPositionMarkerReadData {
         data: GeoPositionMarkerData {
             class_version,
@@ -1812,6 +1808,7 @@ fn read_mtext_layout(
         background_scale,
         background_color,
         background_transparency,
+        frame_fill_properties: frame_fill_properties && (background_flags & 0x11) == 0x10,
         is_annotative,
         column_type,
         column_count,
@@ -4536,6 +4533,7 @@ pub(crate) fn read_embedded_mtext(
         background_scale,
         background_color,
         background_transparency,
+        frame_fill_properties: false,
         is_annotative: !is_not_annotative,
         column_type,
         column_count,
@@ -4571,19 +4569,17 @@ pub fn read_attribute_definition(
     // is the real multiline default value, which the single-line field above
     // truncates to the first line.
     let mut single_line_value = None;
-    let embedded_mtext = if att_type > 1 {
+    let embedded_mtext = (att_type > 1).then(|| {
         let mtext = read_embedded_mtext(reader, version, dxf_version);
         let annotative_data_size = reader.read_bit_short();
         if annotative_data_size > 0 {
-            let _ = reader.read_bytes(annotative_data_size as usize);
+            reader.read_bytes(annotative_data_size as usize);
             let _application = reader.read_handle();
             let _unknown = reader.read_bit_short();
         }
         single_line_value = Some(std::mem::replace(&mut text_data.value, mtext.value.clone()));
-        Some(mtext)
-    } else {
-        None
-    };
+        mtext
+    });
 
     let tag = reader.read_variable_text();
     let field_length = reader.read_bit_short();
@@ -4638,19 +4634,17 @@ pub fn read_attribute_entity(
     // is the real multiline value, which the single-line field above truncates
     // to the first line ("A" instead of "A\PB").
     let mut single_line_value = None;
-    let embedded_mtext = if att_type > 1 {
+    let embedded_mtext = (att_type > 1).then(|| {
         let mtext = read_embedded_mtext(reader, version, dxf_version);
         let annotative_data_size = reader.read_bit_short();
         if annotative_data_size > 0 {
-            let _ = reader.read_bytes(annotative_data_size as usize);
+            reader.read_bytes(annotative_data_size as usize);
             let _application = reader.read_handle();
             let _unknown = reader.read_bit_short();
         }
         single_line_value = Some(std::mem::replace(&mut text_data.value, mtext.value.clone()));
-        Some(mtext)
-    } else {
-        None
-    };
+        mtext
+    });
 
     let tag = reader.read_variable_text();
     let field_length = reader.read_bit_short();
@@ -4852,11 +4846,7 @@ pub fn read_multileader(
         let index = reader.read_bit_short();
         let width = reader.read_bit_double();
         block_attributes.push(BlockAttribute {
-            attribute_definition_handle: if def_handle != 0 {
-                Some(Handle::from(def_handle))
-            } else {
-                None
-            },
+            attribute_definition_handle: (def_handle != 0).then(|| Handle::from(def_handle)),
             text,
             index,
             width,
@@ -5113,11 +5103,7 @@ fn read_multileader_annotation_context_body(
         text_string = reader.read_variable_text();
         text_normal = reader.read_3bit_double();
         let ts_handle = reader.read_handle();
-        text_style_handle = if ts_handle != 0 {
-            Some(Handle::from(ts_handle))
-        } else {
-            None
-        };
+        text_style_handle = (ts_handle != 0).then(|| Handle::from(ts_handle));
         text_location = reader.read_3bit_double();
         text_direction = reader.read_3bit_double();
         text_rotation = reader.read_bit_double();
@@ -5195,11 +5181,7 @@ fn read_multileader_annotation_context_body(
 
         if has_block_contents {
             let bh = reader.read_handle();
-            block_content_handle = if bh != 0 {
-                Some(Handle::from(bh))
-            } else {
-                None
-            };
+            block_content_handle = (bh != 0).then(|| Handle::from(bh));
             block_content_normal = reader.read_3bit_double();
             block_content_location = reader.read_3bit_double();
             block_content_scale = reader.read_3bit_double();
@@ -5413,20 +5395,12 @@ fn read_leader_line(reader: &mut DwgMergedReader, version: DwgVersion) -> Leader
         });
         line_color = reader.read_cm_color();
         let lt_handle = reader.read_handle();
-        line_type_handle = if lt_handle != 0 {
-            Some(Handle::from(lt_handle))
-        } else {
-            None
-        };
+        line_type_handle = (lt_handle != 0).then(|| Handle::from(lt_handle));
         let lw = reader.read_bit_long();
         line_weight = crate::types::LineWeight::from_value(lw as i16);
         arrowhead_size = reader.read_bit_double();
         let ah_handle = reader.read_handle();
-        arrowhead_handle = if ah_handle != 0 {
-            Some(Handle::from(ah_handle))
-        } else {
-            None
-        };
+        arrowhead_handle = (ah_handle != 0).then(|| Handle::from(ah_handle));
         override_flags =
             LeaderLinePropertyOverrideFlags::from_bits_retain(reader.read_bit_long() as u32);
     }
@@ -6279,7 +6253,6 @@ pub fn read_surface(
 /// 3BD points…, B transform_present [+ axes/translation/scale/flags].
 /// The wireframe block of an ACIS entity: the point, the isolines, the wires
 /// and the silhouettes. `wide_color` reads each wire colour as a BL.
-#[allow(clippy::type_complexity)]
 fn read_wireframe(
     reader: &mut DwgMergedReader,
     version: DwgVersion,
@@ -7133,7 +7106,7 @@ mod tests {
                         "{dxf:?} shift {shift} size {size}"
                     );
                     assert_eq!(reader.main_remaining_bits(), 0);
-                    assert!(reader.check_error().is_ok());
+                    reader.check_error().unwrap();
                 }
             }
         }

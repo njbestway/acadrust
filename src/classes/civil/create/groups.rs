@@ -159,7 +159,9 @@ fn bl_bits(v: i32) -> String {
     match v {
         0 => "10".into(),
         1..=255 => format!("01{v:08b}"),
-        v => std::iter::once("00".to_string()).chain(v.to_le_bytes().iter().map(|b| format!("{b:08b}"))).collect(),
+        _ => std::iter::once("00".to_string())
+            .chain(v.to_le_bytes().iter().map(|b| format!("{b:08b}")))
+            .collect(),
     }
 }
 
@@ -663,7 +665,7 @@ fn statement_leaves(doc: &CadDocument, st: &Statement, depth: usize) -> Result<(
                     leaves.extend(l2);
                     leaves.push(leaf(&GROUP, GROUP.id, None));
                 }
-                v => {
+                _ => {
                     strings.extend(leaf_texts(op));
                     leaves.push(leaf(a, a.id, Some(v)));
                 }
@@ -1287,7 +1289,8 @@ pub fn add_point_group(doc: &mut CadDocument, name: &str, description: Option<&s
 pub fn add_point_group_query(doc: &mut CadDocument, name: &str, description: Option<&str>, query: &PointQuery) -> Result<Handle, DxfError> {
     let criteria = query.statement()?;
     let s = support(doc)?;
-    let list = entries(doc, s.group_node).ok_or_else(|| invalid("point group node cannot be read"))?;
+    let mut list =
+        entries(doc, s.group_node).ok_or_else(|| invalid("point group node cannot be read"))?;
     if name.is_empty() || list.iter().any(|e| e.name.eq_ignore_ascii_case(name)) {
         return Err(invalid("point group name is empty or already used"));
     }
@@ -1296,9 +1299,26 @@ pub fn add_point_group_query(doc: &mut CadDocument, name: &str, description: Opt
     let id = tags.filter(|t| *t & 0x8000_0000 != 0).max().map_or(FIRST_GROUP_TAG, |t| (t + 1).max(FIRST_GROUP_TAG)) as i32;
     let handle = doc.allocate_handle();
     let serial = next_serial(doc, &list);
-    let mut list = list;
-    bucket_insert(&mut list, Entry { id, handle, name: name.into() }, |e| e.id);
-    write_point_group(doc, &s, handle, id, serial, name, description.unwrap_or(""), query, criteria)?;
+    bucket_insert(
+        &mut list,
+        Entry {
+            id,
+            handle,
+            name: name.into(),
+        },
+        |e| e.id,
+    );
+    write_point_group(
+        doc,
+        &s,
+        handle,
+        id,
+        serial,
+        name,
+        description.unwrap_or(""),
+        query,
+        criteria,
+    )?;
     let root = root(doc).ok_or_else(|| invalid("drawing has no root tree node"))?;
     write_group_node(doc, s.group_node, root, &list, s.defaults.label_style, s.defaults.point_style)?;
     Ok(handle)
@@ -1339,7 +1359,7 @@ pub fn point_group_query(doc: &CadDocument, group: Handle) -> Option<PointQuery>
     read_query(doc, Handle::new(*d.handles.get(2)?))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one argument per field of the record it writes")]
 fn write_point_group(doc: &mut CadDocument, s: &Support, handle: Handle, id: i32, serial: i32, name: &str, description: &str, query: &PointQuery, criteria: Statement) -> Result<(), DxfError> {
     let (numbers, extents) = members(&super::points::cogo_points(doc), query, &group_members(doc));
     let query = set_query(doc, &format!("Point Group Query - {name}"), id.wrapping_add(1), criteria)?;
@@ -1766,8 +1786,8 @@ mod tests {
         let h = add_point_group_query(&mut doc, "H", None, &PointQuery::WithGroups(None, vec!["G".into()])).unwrap();
         assert_eq!(point_group_query(&doc, h), Some(PointQuery::WithGroups(None, vec!["G".into()])));
         // Only taken in, and only groups whose query is read.
-        assert!(add_point_group_query(&mut doc, "X", None, &PointQuery::Excluding(None, Box::new(PointQuery::WithGroups(None, vec!["G".into()])))).is_err());
-        assert!(add_point_group_query(&mut doc, "Y", None, &PointQuery::WithGroups(None, vec!["missing".into()])).is_err());
+        add_point_group_query(&mut doc, "X", None, &PointQuery::Excluding(None, Box::new(PointQuery::WithGroups(None, vec!["G".into()])))).unwrap_err();
+        add_point_group_query(&mut doc, "Y", None, &PointQuery::WithGroups(None, vec!["missing".into()])).unwrap_err();
     }
 
     #[test]
@@ -1816,7 +1836,7 @@ mod tests {
         // An OR under an AND gets parentheses; AND NOT is refused.
         let e = QueryExpression::And(Box::new(n(Comparison::Equal, 1)), Box::new(QueryExpression::Or(Box::new(n(Comparison::Equal, 2)), Box::new(n(Comparison::Equal, 3)))));
         assert_eq!(custom_terms(&e).unwrap().iter().map(|t| (t.open, t.close)).collect::<Vec<_>>(), vec![(false, false), (true, false), (false, true)]);
-        assert!(custom_terms(&QueryExpression::And(Box::new(n(Comparison::Equal, 1)), Box::new(QueryExpression::Not(Box::new(n(Comparison::Equal, 2)))))).is_err());
+        custom_terms(&QueryExpression::And(Box::new(n(Comparison::Equal, 1)), Box::new(QueryExpression::Not(Box::new(n(Comparison::Equal, 2)))))).unwrap_err();
         // Nested parentheses: each parenthesis beyond the one a comparison
         // can carry is an empty-text comparison of the wrapped attribute
         // (PQ02 D4, PQ04). `((n >= 2))`:
@@ -1874,7 +1894,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("rq-sentinel-{}.dwg", std::process::id()));
         crate::DwgWriter::write_to_file(&path, &doc).unwrap();
         let mut back = crate::DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let mut statements: Vec<_> = back.objects.values().filter_map(|o| match o {
             crate::objects::ObjectType::Arch(a) if a.dxf_name == "AECC_QUERY_STATEMENT" => Some(a.clone()),
             _ => None,

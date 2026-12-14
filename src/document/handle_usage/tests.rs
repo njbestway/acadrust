@@ -1,4 +1,3 @@
-#![allow(clippy::field_reassign_with_default)] // Mutation is the behavior under test.
 use super::*;
 use crate::types::Handle;
 const HIGH: u64 = (1u64 << 53) + 17;
@@ -58,6 +57,14 @@ fn header_reference_slots_protect_dangling_values() {
         assert!(
             census(&d).unwrap() >= HIGH,
             "header.current_material_handle"
+        );
+    }
+    {
+        let mut d = CadDocument::new();
+        d.header.current_plotstyle_handle = Handle::new(HIGH);
+        assert!(
+            census(&d).unwrap() >= HIGH,
+            "header.current_plotstyle_handle"
         );
     }
     {
@@ -530,7 +537,7 @@ fn missing_index_and_cross_domain_duplicate_are_errors() {
     let h = d.add_entity(EntityType::Line(Line::new())).unwrap();
     let slot = d.entity_index.remove(&h).unwrap();
     d.entity_index.insert(Handle::new(HIGH), slot);
-    assert!(census(&d).is_err());
+    census(&d).unwrap_err();
     let mut d = CadDocument::new();
     let mut x = crate::objects::XRecord::new();
     x.handle = d.layers.get("0").unwrap().handle;

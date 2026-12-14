@@ -100,6 +100,9 @@ pub struct Topology {
     /// The ids of the container's faces in the order it lists them (1 the
     /// outside face).
     pub face_ids: Vec<i32>,
+    /// Each face's flags word, in the order of `face_ids` (the outside
+    /// face's is also `outside_face_flags`).
+    pub face_flags: Vec<i32>,
     /// The outside face's entries (node id, index of the half-edge among
     /// the node's).
     pub outside_entries: Vec<(i32, i32)>,
@@ -289,7 +292,7 @@ fn node_list(data: &[u8], pos: usize, end: usize) -> Option<(Vec<(i32, Vector2, 
 /// keeps its second word below its first). No record
 /// satisfies two rules, so the branch is total and no second parse is
 /// ever tried; the slots themselves decode by the shared grammar.
-#[allow(clippy::type_complexity)]
+#[expect(clippy::type_complexity, reason = "a tuple of results that its callers destructure at once")]
 fn edges(data: &[u8], pos: usize, end: usize, nodes: &[(i32, Vector2, f64)]) -> Option<(Vec<Vec<TopologyVertex>>, Vec<i32>, Vec<i32>, usize, Vec<usize>)> {
     let mut bits = Bits::new(data, pos, end);
     let first = bits.bit_long()?;
@@ -406,17 +409,21 @@ fn edge_body(bits: &mut Bits, nodes: &[(i32, Vector2, f64)]) -> Option<(Vec<Topo
 /// BL id, BL flags, BL loops, per loop {BL entry node, BL entry index}}`;
 /// the ids in list order, the outside face's (id 1) flags and entries, and
 /// the position after the list.
-#[allow(clippy::type_complexity)]
-fn face_list(data: &[u8], pos: usize, end: usize) -> Option<(Vec<i32>, i32, Vec<(i32, i32)>, usize)> {
+#[expect(clippy::type_complexity, reason = "a tuple of results that its callers destructure at once")]
+fn face_list(
+    data: &[u8],
+    pos: usize,
+    end: usize,
+) -> Option<(Vec<i32>, Vec<i32>, i32, Vec<(i32, i32)>, usize)> {
     let mut bits = Bits::new(data, pos, end);
     bits.bit_long()?;
     let count = bits.bit_long()?;
     (0..=100_000).contains(&count).then_some(())?;
-    let (mut ids, mut outside, mut entries) = (Vec::new(), 0, Vec::new());
+    let (mut ids, mut flags, mut outside, mut entries) = (Vec::new(), Vec::new(), 0, Vec::new());
     for _ in 0..count {
         let id = bits.bit_long()?;
         bits.bit_long()?;
-        let flags = bits.bit_long()?;
+        let face_flags = bits.bit_long()?;
         let loops = bits.bit_long()?;
         (0..=100_000).contains(&loops).then_some(())?;
         for _ in 0..loops {
@@ -426,11 +433,12 @@ fn face_list(data: &[u8], pos: usize, end: usize) -> Option<(Vec<i32>, i32, Vec<
             }
         }
         if id == 1 {
-            outside = flags;
+            outside = face_flags;
         }
         ids.push(id);
+        flags.push(face_flags);
     }
-    Some((ids, outside, entries, bits.pos))
+    Some((ids, flags, outside, entries, bits.pos))
 }
 
 /// A graph's nodes, edges and faces at `pos`; the position after the
@@ -438,7 +446,7 @@ fn face_list(data: &[u8], pos: usize, end: usize) -> Option<(Vec<i32>, i32, Vec<
 fn graph_end(data: &[u8], pos: usize, end: usize) -> Option<usize> {
     let (nodes, after, _) = node_list(data, pos, end)?;
     let (_, _, _, faces, _) = edges(data, after, end, &nodes)?;
-    face_list(data, faces, end).map(|f| f.3)
+    face_list(data, faces, end).map(|f| f.4)
 }
 
 /// The elements a container keeps between its elevation-point table and
@@ -510,7 +518,6 @@ fn element(data: &[u8], pos: usize, end: usize) -> Option<usize> {
 /// the element and, when the element is a face with a modeler stream, the
 /// body's start bit and its byte length (the stream the SAB reader
 /// consumed, through its end marker).
-#[allow(clippy::type_complexity)]
 fn element_inner(data: &[u8], pos: usize, end: usize) -> Option<(usize, Option<(usize, usize)>)> {
     let mut bits = Bits::new(data, pos, end);
     let id = bits.bit_long()?;
@@ -831,7 +838,7 @@ pub(super) fn style_root(data: &[u8], start: usize, end: usize) -> Option<Vec<i3
     nodes.is_empty().then_some(())?;
     let (edges, _, _, faces_at, _) = edges(data, after, end, &nodes)?;
     edges.is_empty().then_some(())?;
-    let (faces, _, _, after) = face_list(data, faces_at, end)?;
+    let (faces, _, _, _, after) = face_list(data, faces_at, end)?;
     faces.is_empty().then_some(())?;
     // The closing section in the empty-collection form, then the main
     // stream's end.
@@ -865,8 +872,9 @@ pub(super) fn topology(data: &[u8], start: usize, end: usize) -> Option<Topology
         (!edges.is_empty()).then_some(())?;
         let next_edge = Bits::new(data, after, end).bit_long()?;
         let next_face = Bits::new(data, faces, end).bit_long().unwrap_or(0);
-        let (face_ids, outside_face_flags, outside_entries) = face_list(data, faces, end).map(|f| (f.0, f.1, f.2)).unwrap_or_default();
-        Some(Topology { edges, edge_flags, edge_ids, face_ids, next_node, next_key, outside_face_flags, outside_entries, next_edge, next_face, vacant_slots, attachments: Vec::new(), attachment_next: 0 })
+        let (face_ids, face_flags, outside_face_flags, outside_entries) =
+            face_list(data, faces, end).map(|f| (f.0, f.1, f.2, f.3)).unwrap_or_default();
+        Some(Topology { edges, edge_flags, edge_ids, face_ids, face_flags, next_node, next_key, outside_face_flags, outside_entries, next_edge, next_face, vacant_slots, attachments: Vec::new(), attachment_next: 0 })
     };
     let t = elevation_keys(data, start, end)?;
     let mut bits = Bits::new(data, elements(data, t.after, end)?, end);
@@ -968,7 +976,7 @@ pub(crate) mod tests {
                     self.code(1);
                     self.raw(&[v as u8]);
                 }
-                v => {
+                _ => {
                     self.code(0);
                     self.raw(&v.to_le_bytes());
                 }

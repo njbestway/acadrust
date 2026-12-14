@@ -36,12 +36,11 @@ fn add_dashed(doc: &mut CadDocument) {
     doc.line_types.add(linetype).unwrap();
 }
 
-fn add_block_line(doc: &mut CadDocument, name: &str, line: Line) -> Handle {
+fn add_block_line(doc: &mut CadDocument, name: &str, mut line: Line) -> Handle {
     let mut record = BlockRecord::new(name);
     let handle = doc.allocate_handle();
     record.set_handle(handle);
     doc.block_records.add(record).unwrap();
-    let mut line = line;
     line.common.owner_handle = handle;
     doc.add_entity(EntityType::Line(line)).unwrap();
     handle
@@ -1186,6 +1185,34 @@ fn linear_gradient_runs_from_red_to_blue() {
 }
 
 #[test]
+fn open_chains_in_one_hatch_path_are_closed_each_on_itself() {
+    // Two squares written as one "not closed" path, three sides each.
+    let mut path = BoundaryPath::with_flags(crate::entities::BoundaryPathFlags::NOT_CLOSED);
+    for x in [0.0, 30.0] {
+        let corners = [(x, 0.0), (x + 10.0, 0.0), (x + 10.0, 10.0), (x, 10.0)];
+        for side in corners.windows(2) {
+            path.add_edge(BoundaryEdge::Line(crate::entities::LineEdge {
+                start: Vector2::new(side[0].0, side[0].1),
+                end: Vector2::new(side[1].0, side[1].1),
+            }));
+        }
+    }
+    let mut hatch = Hatch::solid();
+    hatch.paths.push(path);
+    let mut doc = doc();
+    doc.add_entity(EntityType::Hatch(Box::new(hatch))).unwrap();
+
+    let scene = compile(&doc, &CompileOptions::default());
+    let area: f64 = scene
+        .fills
+        .iter()
+        .flat_map(|fill| fill.triangles.chunks_exact(3))
+        .map(|t| ((t[1].x - t[0].x) * (t[2].y - t[0].y) - (t[2].x - t[0].x) * (t[1].y - t[0].y)).abs() / 2.0)
+        .sum();
+    assert!((area - 200.0).abs() < 1e-6, "filled {area}, the two squares are 200");
+}
+
+#[test]
 fn sortents_draws_the_lower_handle_first() {
     let mut doc = doc();
     let mut first = Line::from_coords(0.0, 0.0, 0.0, 1.0, 0.0, 0.0);
@@ -1319,7 +1346,7 @@ fn text_style_defaults_are_applied_to_strokes() {
     let slanted_bounds = bounds(slanted_handle);
     assert!((slanted_bounds.1 - 54.0).abs() < 1e-6);
 
-    let _ = std::fs::remove_dir_all(dir);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -1356,7 +1383,7 @@ fn formatted_mtext_uses_font_advances_between_color_runs() {
     assert!((starts[1] - 8.0).abs() < 1e-6, "starts={starts:?}");
     assert!((starts[2] - 16.0).abs() < 1e-6, "starts={starts:?}");
 
-    let _ = std::fs::remove_dir_all(dir);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -1383,7 +1410,7 @@ fn standalone_attdef_draws_the_tag_instead_of_default_value() {
     assert!(scene.fallbacks.is_empty());
     assert!(scene.skipped.is_empty(), "{:?}", scene.skipped);
     assert_eq!(scene.strokes.len(), 4);
-    let _ = std::fs::remove_dir_all(dir);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -1426,6 +1453,242 @@ fn missing_shape_file_is_reported_and_not_replaced() {
         .skipped
         .iter()
         .any(|entry| entry.reason.contains("font")));
+}
+
+/// Height of the labels the `%%` control-code tests draw.
+const CODE_TEXT_HEIGHT: f64 = 10.0;
+
+/// Point lists of every stroke `entity` draws, alone in a document whose
+/// Standard style falls back to the built-in stroke font.
+fn label_strokes(entity: EntityType) -> Vec<Vec<Vector3>> {
+    let mut doc = doc();
+    doc.add_entity(entity).unwrap();
+    let scene = compile(&doc, &CompileOptions::default());
+    scene
+        .strokes
+        .iter()
+        .map(|stroke| stroke.points.clone())
+        .collect()
+}
+
+fn text_strokes(value: &str) -> Vec<Vec<Vector3>> {
+    label_strokes(EntityType::Text(
+        Text::with_value(value, Vector3::ZERO).with_height(CODE_TEXT_HEIGHT),
+    ))
+}
+
+fn same_stroke(a: &[Vector3], b: &[Vector3]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(p, q)| (*p - *q).length() < 1e-9)
+}
+
+fn assert_same_strokes(value: &str, drawn: &[Vec<Vector3>], expected: &[Vec<Vector3>]) {
+    assert!(
+        drawn.len() == expected.len() && drawn.iter().zip(expected).all(|(a, b)| same_stroke(a, b)),
+        "{value:?} drew {} strokes, not the {} expected or not where expected",
+        drawn.len(),
+        expected.len()
+    );
+}
+
+/// Stroke-font advance of `text` at [`CODE_TEXT_HEIGHT`], in drawing units.
+fn stroke_advance(text: &str) -> f64 {
+    let font = super::stroke_font::font();
+    let unit = CODE_TEXT_HEIGHT / font.above();
+    text.chars()
+        .map(|ch| font.glyph_for_char(ch).1 * unit)
+        .sum()
+}
+
+/// An underline sits 0.2 text heights below the baseline.
+const UNDERLINE_BAND: (f64, f64) = (-0.2 - 1e-9, -0.2 + 1e-9);
+/// An overline sits 0.2 text heights above the cap height.
+const OVERLINE_BAND: (f64, f64) = (1.2 - 1e-9, 1.2 + 1e-9);
+
+/// Asserts the TEXT `value` draws exactly the glyphs of `plain` plus one
+/// horizontal line spanning the advance of `span`, which starts after
+/// `before`, at a height inside `band` (fractions of the text height).
+fn assert_decorated(value: &str, plain: &str, before: &str, span: &str, band: (f64, f64)) {
+    let mut rest = text_strokes(value);
+    for stroke in text_strokes(plain) {
+        let index = rest
+            .iter()
+            .position(|drawn| same_stroke(drawn, &stroke))
+            .unwrap_or_else(|| panic!("{value:?} does not draw the glyphs of {plain:?}"));
+        rest.remove(index);
+    }
+    assert_eq!(
+        rest.len(),
+        1,
+        "{value:?} drew {} strokes besides its glyphs",
+        rest.len()
+    );
+    let start = stroke_advance(before);
+    assert_line(value, &rest[0], start, start + stroke_advance(span), band);
+}
+
+/// Asserts `line` is horizontal, runs from `start` to `end` and sits at a
+/// height inside `band` (fractions of the text height).
+fn assert_line(value: &str, line: &[Vector3], start: f64, end: f64, band: (f64, f64)) {
+    let y = line[0].y;
+    assert!(
+        line.iter().all(|point| (point.y - y).abs() < 1e-9),
+        "{value:?}: the decoration is not horizontal: {line:?}"
+    );
+    assert!(
+        y > band.0 * CODE_TEXT_HEIGHT && y < band.1 * CODE_TEXT_HEIGHT,
+        "{value:?}: the decoration sits at y={y}"
+    );
+    let min_x = line
+        .iter()
+        .map(|point| point.x)
+        .fold(f64::INFINITY, f64::min);
+    let max_x = line
+        .iter()
+        .map(|point| point.x)
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        (min_x - start).abs() < 1e-6 && (max_x - end).abs() < 1e-6,
+        "{value:?}: the decoration runs {min_x}..{max_x}, not {start}..{end}"
+    );
+}
+
+#[test]
+fn text_percent_codes_draw_their_symbols() {
+    for (coded, decoded) in [
+        ("%%c25", "Ø25"),
+        ("45%%d", "45°"),
+        ("10%%p0.1", "10±0.1"),
+        ("%%176", "°"),
+    ] {
+        assert_same_strokes(coded, &text_strokes(coded), &text_strokes(decoded));
+    }
+}
+
+#[test]
+fn text_triple_percent_draws_one_percent_sign() {
+    assert_same_strokes("50%%%", &text_strokes("50%%%"), &text_strokes("50%"));
+}
+
+#[test]
+fn text_double_percent_pair_still_draws_one_percent_sign() {
+    assert_same_strokes("50%%%%", &text_strokes("50%%%%"), &text_strokes("50%"));
+}
+
+#[test]
+fn text_without_codes_reaches_the_glyphs_unchanged() {
+    // A lone `%` and a backslash are literal in a TEXT: only `%%` codes apply.
+    let value = r"50% C:\Plans";
+    let expected = super::text_draw::place_label(
+        &super::stroke_font::font(),
+        &super::text_draw::GlyphLabel {
+            text: value,
+            shape_number: None,
+            insertion: Vector3::ZERO,
+            alignment: Vector3::ZERO,
+            use_alignment: false,
+            height: CODE_TEXT_HEIGHT,
+            rotation: 0.0,
+            width_factor: 1.0,
+            oblique: 0.0,
+            horizontal: 0,
+            vertical: 0,
+            normal: Vector3::UNIT_Z,
+            backward: false,
+            upside_down: false,
+            lines: &[],
+        },
+    );
+    assert_same_strokes(value, &text_strokes(value), &expected);
+}
+
+#[test]
+fn text_underline_code_draws_a_line_under_the_span() {
+    assert_decorated("%%uAB%%u", "AB", "", "AB", UNDERLINE_BAND);
+}
+
+#[test]
+fn text_overline_code_draws_a_line_over_the_span() {
+    assert_decorated("%%oAB%%o", "AB", "", "AB", OVERLINE_BAND);
+}
+
+#[test]
+fn text_underline_left_open_runs_to_the_end() {
+    assert_decorated("%%uAB", "AB", "", "AB", UNDERLINE_BAND);
+}
+
+#[test]
+fn text_underline_covers_only_the_toggled_span() {
+    assert_decorated("A%%uB%%uC", "ABC", "A", "B", UNDERLINE_BAND);
+}
+
+fn attrib_strokes(value: &str) -> Vec<Vec<Vector3>> {
+    let mut doc = doc();
+    let mut record = BlockRecord::new("TAGGED");
+    record.set_handle(doc.allocate_handle());
+    doc.block_records.add(record).unwrap();
+    let mut attribute = crate::entities::AttributeEntity::new("TAG".to_string(), value.to_string());
+    attribute.height = CODE_TEXT_HEIGHT;
+    let mut insert = Insert::new("TAGGED", Vector3::ZERO);
+    insert.attributes.push(attribute);
+    doc.add_entity(EntityType::Insert(insert)).unwrap();
+    let scene = compile(&doc, &CompileOptions::default());
+    scene
+        .strokes
+        .iter()
+        .map(|stroke| stroke.points.clone())
+        .collect()
+}
+
+#[test]
+fn attribute_value_decodes_percent_codes() {
+    let expected = attrib_strokes("Ø25");
+    assert!(!expected.is_empty(), "the attribute draws");
+    assert_same_strokes("%%c25", &attrib_strokes("%%c25"), &expected);
+}
+
+#[test]
+fn truetype_text_run_carries_the_decoded_string() {
+    let mut doc = doc();
+    let options = ttf_standard(&mut doc, super::LinetypeMode::Cut);
+    doc.add_entity(EntityType::Text(
+        Text::with_value("%%c25", Vector3::ZERO).with_height(CODE_TEXT_HEIGHT),
+    ))
+    .unwrap();
+    let scene = compile(&doc, &options);
+    assert_eq!(scene.glyphs.len(), 1);
+    assert_eq!(scene.glyphs[0].text, "Ø25");
+}
+
+#[test]
+fn truetype_text_underline_is_a_stroke_under_the_span() {
+    // The glyphs stay a TrueType run; the underline is a scene stroke beside
+    // it, measured with the font's advances as the atlas places the glyphs.
+    let value = "%%uAB%%u";
+    let mut doc = doc();
+    let options = ttf_standard(&mut doc, super::LinetypeMode::Cut);
+    doc.add_entity(EntityType::Text(
+        Text::with_value(value, Vector3::ZERO).with_height(CODE_TEXT_HEIGHT),
+    ))
+    .unwrap();
+    let scene = compile(&doc, &options);
+    assert_eq!(
+        scene.strokes.len(),
+        1,
+        "{value:?} drew {} strokes besides its glyph run",
+        scene.strokes.len()
+    );
+    let font = fontdue::Font::from_bytes(
+        &include_bytes!("../../tests/data/acadrust-test.ttf")[..],
+        fontdue::FontSettings::default(),
+    )
+    .unwrap();
+    let end: f64 = "AB"
+        .chars()
+        .map(|ch| font.metrics(ch, 1.0).advance_width as f64 * CODE_TEXT_HEIGHT)
+        .sum();
+    assert_line(value, &scene.strokes[0].points, 0.0, end, UNDERLINE_BAND);
+    assert_eq!(scene.glyphs.len(), 1);
+    assert_eq!(scene.glyphs[0].text, "AB");
 }
 
 #[test]
@@ -1482,6 +1745,33 @@ fn dimension_draws_its_cached_autocad_block() {
 }
 
 #[test]
+fn dimension_block_is_placed_at_its_insertion_point() {
+    let mut doc = doc();
+    let mut record = BlockRecord::new("*D2");
+    let block_handle = doc.allocate_handle();
+    record.set_handle(block_handle);
+    doc.block_records.add(record).unwrap();
+    let mut line = Line::from_coords(0.0, 0.0, 0.0, 10.0, 0.0, 0.0);
+    line.common.owner_handle = block_handle;
+    doc.add_entity(EntityType::Line(line)).unwrap();
+
+    let mut dimension =
+        crate::entities::DimensionLinear::horizontal(Vector3::ZERO, Vector3::new(10.0, 0.0, 0.0));
+    dimension.base.block_name = "*D2".to_string();
+    dimension.base.insertion_point = Vector3::new(40.0, 7.0, 0.0);
+    doc.add_entity(EntityType::Dimension(Box::new(
+        crate::entities::Dimension::Linear(dimension),
+    )))
+    .unwrap();
+
+    let scene = compile(&doc, &CompileOptions::default());
+    let points: Vec<_> = scene.strokes.iter().flat_map(|stroke| &stroke.points).collect();
+    assert!(points.iter().any(|p| (p.x - 40.0).abs() < 1e-9 && (p.y - 7.0).abs() < 1e-9));
+    assert!(points.iter().any(|p| (p.x - 50.0).abs() < 1e-9 && (p.y - 7.0).abs() < 1e-9));
+    assert!(!points.iter().any(|p| p.x.abs() < 1e-9 && p.y.abs() < 1e-9));
+}
+
+#[test]
 fn complex_linetype_places_text_on_the_gap() {
     let dir = std::env::temp_dir().join("acadrust-render-complex");
     std::fs::create_dir_all(&dir).unwrap();
@@ -1515,6 +1805,109 @@ fn complex_linetype_places_text_on_the_gap() {
         .iter()
         .flat_map(|stroke| &stroke.points)
         .any(|point| point.y > 1.0));
+}
+
+/// A linetype's text offsets give the lower left corner of its text, as in the
+/// linetype file format: with no offset the letter stands on the line.
+#[test]
+fn linetype_text_stands_on_the_point_its_offsets_give() {
+    let dir = std::env::temp_dir().join("acadrust-render-linetype-text");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("mini.shp"),
+        "*0,4,TEST\n6,2,0,0\n*65,12,A\n1,8,(4,6),8,(4,-6),2,8,(2,0),0\n",
+    )
+    .unwrap();
+    let extents = |upright: bool| {
+        let mut doc = doc();
+        doc.text_styles.get_mut("Standard").unwrap().font_file = "mini".to_string();
+        let mut linetype = LineType::new("GAS");
+        let mut gap = LineTypeElement::space(12.0);
+        gap.complex = Some(crate::tables::LineTypeComplexData {
+            content: crate::tables::LineTypeComplexContent::Text {
+                text: "A".to_string(),
+            },
+            scale: 6.0,
+            upright,
+            ..crate::tables::LineTypeComplexData::default()
+        });
+        linetype.elements = vec![LineTypeElement::dash(4.0), gap];
+        linetype.pattern_length = 16.0;
+        doc.line_types.add(linetype).unwrap();
+        let mut line = Line::from_coords(0.0, 0.0, 0.0, 16.0, 0.0, 0.0);
+        line.common.linetype = "GAS".to_string();
+        doc.add_entity(EntityType::Line(line)).unwrap();
+        let mut options = CompileOptions::default();
+        options.font_dirs.push(dir.clone());
+        let scene = compile(&doc, &options);
+        // The letter's strokes: those that leave the line.
+        let text: Vec<_> = scene
+            .strokes
+            .iter()
+            .filter(|stroke| stroke.points.iter().any(|point| point.y.abs() > 0.5))
+            .flat_map(|stroke| &stroke.points)
+            .copied()
+            .collect();
+        let low = |f: fn(&Vector3) -> f64| text.iter().map(f).fold(f64::MAX, f64::min);
+        let high = |f: fn(&Vector3) -> f64| text.iter().map(f).fold(f64::MIN, f64::max);
+        [low(|p| p.x), low(|p| p.y), high(|p| p.x), high(|p| p.y)]
+    };
+    let [_, bottom, _, top] = extents(false);
+    assert!(bottom.abs() < 1e-6, "{bottom} {top}");
+    assert!(top > 1.0, "{bottom} {top}");
+}
+
+/// Text turned to stay upright keeps the place it had, as BricsCAD plots it:
+/// it turns about its own middle, not about its lower left corner.
+#[test]
+fn upright_linetype_text_stays_where_it_lay() {
+    let dir = std::env::temp_dir().join("acadrust-render-upright");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("mini.shp"),
+        "*0,4,TEST\n6,2,0,0\n*65,12,A\n1,8,(4,6),8,(4,-6),2,8,(2,0),0\n",
+    )
+    .unwrap();
+    let extents = |upright: bool| {
+        let mut doc = doc();
+        doc.text_styles.get_mut("Standard").unwrap().font_file = "mini".to_string();
+        let mut linetype = LineType::new("GAS");
+        let mut gap = LineTypeElement::space(12.0);
+        gap.complex = Some(crate::tables::LineTypeComplexData {
+            content: crate::tables::LineTypeComplexContent::Text {
+                text: "A".to_string(),
+            },
+            scale: 6.0,
+            upright,
+            ..crate::tables::LineTypeComplexData::default()
+        });
+        linetype.elements = vec![LineTypeElement::dash(4.0), gap];
+        linetype.pattern_length = 16.0;
+        doc.line_types.add(linetype).unwrap();
+        // Drawn leftwards, so upright text has to turn.
+        let mut line = Line::from_coords(16.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        line.common.linetype = "GAS".to_string();
+        doc.add_entity(EntityType::Line(line)).unwrap();
+        let mut options = CompileOptions::default();
+        options.font_dirs.push(dir.clone());
+        let scene = compile(&doc, &options);
+        // The letter's strokes: those that leave the line.
+        let text: Vec<_> = scene
+            .strokes
+            .iter()
+            .filter(|stroke| stroke.points.iter().any(|point| point.y.abs() > 0.5))
+            .flat_map(|stroke| &stroke.points)
+            .copied()
+            .collect();
+        let low = |f: fn(&Vector3) -> f64| text.iter().map(f).fold(f64::MAX, f64::min);
+        let high = |f: fn(&Vector3) -> f64| text.iter().map(f).fold(f64::MIN, f64::max);
+        [low(|p| p.x), low(|p| p.y), high(|p| p.x), high(|p| p.y)]
+    };
+    let (turned, as_drawn) = (extents(true), extents(false));
+    assert!((turned[1] - as_drawn[1]).abs() < 1e-6, "{turned:?} {as_drawn:?}");
+    assert!((turned[3] - as_drawn[3]).abs() < 1e-6, "{turned:?} {as_drawn:?}");
+    // The glyph's advance runs two units past its ink, so x may differ by that.
+    assert!((turned[0] - as_drawn[0]).abs() <= 2.0 + 1e-6, "{turned:?} {as_drawn:?}");
 }
 
 #[test]
@@ -1564,12 +1957,11 @@ fn insert_clip_cuts_a_line_to_the_rectangle() {
 
 /// An INSERT of a block holding `entity`, clipped (XCLIP) to the rectangle
 /// from `min` to `max`.
-fn clipped_insert(doc: &mut CadDocument, entity: EntityType, min: Vector2, max: Vector2) {
+fn clipped_insert(doc: &mut CadDocument, mut entity: EntityType, min: Vector2, max: Vector2) {
     let mut record = BlockRecord::new("CLIPPED");
     let block_handle = doc.allocate_handle();
     record.set_handle(block_handle);
     doc.block_records.add(record).unwrap();
-    let mut entity = entity;
     entity.common_mut().owner_handle = block_handle;
     doc.add_entity(entity).unwrap();
 
@@ -3456,7 +3848,7 @@ fn a_bmp_image_keeps_its_pixel_and_its_frame() {
         .iter()
         .any(|entry| entry.reason.contains("was not found")));
     assert!(!missing_scene.strokes.is_empty());
-    let _ = std::fs::remove_dir_all(dir);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -3500,7 +3892,7 @@ trailer << /Root 1 0 R >>\n",
         .expect("pdf line");
     assert!((line.points[0].x - 15.0).abs() < 1e-4 && (line.points[0].y - 16.0).abs() < 1e-4);
     assert!((line.points[1].x - 45.0).abs() < 1e-4 && (line.points[1].y - 16.0).abs() < 1e-4);
-    let _ = std::fs::remove_dir_all(dir);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -3563,7 +3955,7 @@ fn dwf_line_is_placed_at_the_underlay_insertion() {
         .expect("dwf line");
     assert!((line.points[0].x - 11.0).abs() < 1e-6 && (line.points[0].y - 22.0).abs() < 1e-6);
     assert!((line.points[1].x - 14.0).abs() < 1e-6 && (line.points[1].y - 22.0).abs() < 1e-6);
-    let _ = std::fs::remove_dir_all(dir);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -4991,12 +5383,11 @@ fn insert_patterned_line(
 }
 
 /// A block named `name` holding `line`. Returns the block and line handles.
-fn add_block_patterned_line(doc: &mut CadDocument, name: &str, line: Line) -> (Handle, Handle) {
+fn add_block_patterned_line(doc: &mut CadDocument, name: &str, mut line: Line) -> (Handle, Handle) {
     let mut record = BlockRecord::new(name);
     let block = doc.allocate_handle();
     record.set_handle(block);
     doc.block_records.add(record).unwrap();
-    let mut line = line;
     line.common.owner_handle = block;
     let handle = doc.add_entity(EntityType::Line(line)).unwrap();
     (block, handle)
@@ -5504,4 +5895,247 @@ fn shape_mark_in_a_truetype_style_emits_no_empty_glyph_run() {
     let scene = compile(&doc, &options);
     assert!(scene.glyphs.iter().all(|glyph| !glyph.text.is_empty()));
     assert!(scene.glyphs.is_empty(), "{} glyph runs", scene.glyphs.len());
+}
+
+#[test]
+fn formatted_mtext_wraps_at_its_width() {
+    let mut doc = doc();
+    let words = "word ".repeat(40);
+    let mut mtext = MText::with_value(&format!(r"{{\C8;{words}}}"), Vector3::ZERO).with_height(1.0);
+    mtext.rectangle_width = 20.0;
+    doc.add_entity(EntityType::MText(Box::new(mtext))).unwrap();
+    let scene = compile(&doc, &CompileOptions::default());
+    let (min, max) = scene.bounds_min_max().unwrap();
+    assert!(max.x - min.x < 21.0, "one line {:.2} wide", max.x - min.x);
+    assert!(max.y - min.y > 5.0, "{:.2} tall: not wrapped", max.y - min.y);
+}
+
+#[test]
+fn mtext_background_mask_and_frame_are_drawn() {
+    let compile_with = |flags: i32| {
+        let mut doc = doc();
+        let mut mtext = MText::with_value("HUONE 101", Vector3::ZERO).with_height(2.5);
+        mtext.background_fill_flags = flags;
+        mtext.background_color = Color::from_index(1);
+        doc.add_entity(EntityType::MText(Box::new(mtext))).unwrap();
+        compile(&doc, &CompileOptions::default())
+    };
+    let plain = compile_with(0);
+    assert!(plain.fills.is_empty());
+    let masked = compile_with(1);
+    assert_eq!(masked.fills.len(), 1);
+    assert!(!masked.fills[0].background);
+    assert!(compile_with(3).fills[0].background);
+    let framed = compile_with(19);
+    assert_eq!(framed.fills.len(), 1);
+    assert_eq!(framed.strokes.len(), plain.strokes.len() + 1);
+}
+
+#[test]
+fn hatch_over_the_pattern_line_cap_is_a_light_fill() {
+    let mut doc = doc();
+    let mut pattern = crate::entities::HatchPattern::new("FINE");
+    pattern.lines.push(crate::entities::HatchPatternLine {
+        angle: 0.0,
+        base_point: Vector2::new(0.0, 0.0),
+        offset: Vector2::new(0.0, 0.01),
+        dash_lengths: Vec::new(),
+    });
+    let mut hatch = Hatch::with_pattern(pattern);
+    let mut path = BoundaryPath::new();
+    path.add_edge(BoundaryEdge::Polyline(PolylineEdge::new(
+        vec![
+            Vector2::new(0.0, 0.0),
+            Vector2::new(50.0, 0.0),
+            Vector2::new(50.0, 30.0),
+            Vector2::new(0.0, 30.0),
+        ],
+        true,
+    )));
+    hatch.paths.push(path);
+    doc.add_entity(EntityType::Hatch(Box::new(hatch))).unwrap();
+    let options = CompileOptions { max_hatch_pattern_lines: Some(1_000), ..Default::default() };
+    let scene = compile(&doc, &options);
+    assert!(scene.strokes.is_empty());
+    assert_eq!(scene.fills.len(), 1);
+    assert_eq!(scene.fallbacks.len(), 1);
+    assert!(compile(&doc, &CompileOptions::default()).strokes.len() > 2_000);
+}
+
+/// #1087: the light fill standing in for an over-dense pattern stays inside
+/// the contours. An Outer hatch with a concave ring, a hole in it, a second
+/// island and text box paths outside the area paints none of the concavity,
+/// the hole, the space between the islands or the text boxes.
+#[test]
+fn over_dense_outer_hatch_fill_keeps_to_its_contours() {
+    use crate::entities::BoundaryPathFlags;
+    let mut doc = doc();
+    let mut pattern = crate::entities::HatchPattern::new("ANSI31");
+    pattern.lines.push(crate::entities::HatchPatternLine {
+        angle: std::f64::consts::FRAC_PI_4,
+        base_point: Vector2::new(0.0, 0.0),
+        offset: Vector2::new(-0.0884, 0.0884),
+        dash_lengths: Vec::new(),
+    });
+    let mut hatch = Hatch::with_pattern(pattern);
+    hatch.style = crate::entities::HatchStyleType::Outer;
+    let ring = |points: &[(f64, f64)], flags: u32| {
+        let mut path = BoundaryPath::new();
+        path.flags = BoundaryPathFlags::from_bits(flags);
+        path.add_edge(BoundaryEdge::Polyline(PolylineEdge::new(
+            points.iter().map(|&(x, y)| Vector2::new(x, y)).collect(),
+            true,
+        )));
+        path
+    };
+    // An L: the concavity is the square (20..40, 20..40).
+    hatch.paths.push(ring(&[(0.0, 0.0), (40.0, 0.0), (40.0, 20.0), (20.0, 20.0), (20.0, 40.0), (0.0, 40.0)], 1));
+    hatch.paths.push(ring(&[(4.0, 4.0), (10.0, 4.0), (10.0, 10.0), (4.0, 10.0)], 0));
+    hatch.paths.push(ring(&[(60.0, 0.0), (80.0, 0.0), (80.0, 20.0), (60.0, 20.0)], 1));
+    // Label boxes outside the area, one bridging the islands' gap.
+    hatch.paths.push(ring(&[(42.0, 5.0), (58.0, 5.0), (58.0, 9.0), (42.0, 9.0)], 8));
+    hatch.paths.push(ring(&[(25.0, 25.0), (35.0, 25.0), (35.0, 30.0), (25.0, 30.0)], 8));
+    doc.add_entity(EntityType::Hatch(Box::new(hatch))).unwrap();
+    let options = CompileOptions { max_hatch_pattern_lines: Some(16), ..Default::default() };
+    let scene = compile(&doc, &options);
+    assert_eq!(scene.fallbacks.len(), 1);
+    assert_eq!(scene.fills.len(), 1);
+    let painted = |x: f64, y: f64| {
+        scene.fills[0].triangles.chunks_exact(3).any(|t| {
+            let side = |a: Vector3, b: Vector3| (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x);
+            let (d1, d2, d3) = (side(t[0], t[1]), side(t[1], t[2]), side(t[2], t[0]));
+            !((d1 < 0.0 || d2 < 0.0 || d3 < 0.0) && (d1 > 0.0 || d2 > 0.0 || d3 > 0.0))
+        })
+    };
+    assert!(painted(2.0, 30.0), "the L's band is painted");
+    assert!(painted(70.0, 10.0), "the second island is painted");
+    for (x, y, what) in [
+        (30.0, 32.0, "the concavity"),
+        (7.0, 7.0, "the hole"),
+        (50.0, 7.0, "the text box between the islands"),
+        (50.0, 15.0, "the space between the islands"),
+        (30.0, 27.0, "the text box in the concavity"),
+    ] {
+        assert!(!painted(x, y), "{what} at ({x}, {y}) is painted");
+    }
+}
+
+/// #1087: a text box that starts inside a concave ring and crosses into its
+/// concavity cuts no hole that leaks: the fill keeps out of the concavity.
+#[test]
+fn over_dense_hatch_fill_ignores_a_text_box_crossing_its_ring() {
+    use crate::entities::BoundaryPathFlags;
+    let mut doc = doc();
+    let mut pattern = crate::entities::HatchPattern::new("ANSI31");
+    pattern.lines.push(crate::entities::HatchPatternLine {
+        angle: std::f64::consts::FRAC_PI_4,
+        base_point: Vector2::new(0.0, 0.0),
+        offset: Vector2::new(-0.0884, 0.0884),
+        dash_lengths: Vec::new(),
+    });
+    let mut hatch = Hatch::with_pattern(pattern);
+    let ring = |points: &[(f64, f64)], flags: u32| {
+        let mut path = BoundaryPath::new();
+        path.flags = BoundaryPathFlags::from_bits(flags);
+        path.add_edge(BoundaryEdge::Polyline(PolylineEdge::new(
+            points.iter().map(|&(x, y)| Vector2::new(x, y)).collect(),
+            true,
+        )));
+        path
+    };
+    hatch.paths.push(ring(&[(0.0, 0.0), (40.0, 0.0), (40.0, 20.0), (20.0, 20.0), (20.0, 40.0), (0.0, 40.0)], 1));
+    // Starts inside the L, crosses the concavity and leaves through its far side.
+    hatch.paths.push(ring(&[(10.0, 18.0), (38.0, 18.0), (38.0, 24.0), (10.0, 24.0)], 8));
+    doc.add_entity(EntityType::Hatch(Box::new(hatch))).unwrap();
+    let options = CompileOptions { max_hatch_pattern_lines: Some(16), ..Default::default() };
+    let scene = compile(&doc, &options);
+    assert_eq!(scene.fills.len(), 1);
+    let painted = |x: f64, y: f64| {
+        scene.fills[0].triangles.chunks_exact(3).any(|t| {
+            let side = |a: Vector3, b: Vector3| (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x);
+            let (d1, d2, d3) = (side(t[0], t[1]), side(t[1], t[2]), side(t[2], t[0]));
+            !((d1 < 0.0 || d2 < 0.0 || d3 < 0.0) && (d1 > 0.0 || d2 > 0.0 || d3 > 0.0))
+        })
+    };
+    assert!(painted(2.0, 30.0), "the L's band is painted");
+    for (x, y) in [(25.0, 22.0), (30.0, 32.0), (35.0, 30.0)] {
+        assert!(!painted(x, y), "the concavity at ({x}, {y}) is painted");
+    }
+    let area: f64 = scene.fills[0]
+        .triangles
+        .chunks_exact(3)
+        .map(|t| ((t[1].x - t[0].x) * (t[2].y - t[0].y) - (t[2].x - t[0].x) * (t[1].y - t[0].y)).abs() / 2.0)
+        .sum();
+    assert!((area - 1200.0).abs() < 1e-6, "the fill covers {area}, the L 1200");
+}
+
+/// #1087: a text box that lies inside its ring but overlaps another hole of
+/// that ring (an island or another text box) cuts no hole: overlapping holes
+/// make the triangulation spill past the boundary.
+#[test]
+fn over_dense_hatch_fill_ignores_a_text_box_overlapping_another_hole() {
+    use crate::entities::BoundaryPathFlags;
+    let ring = |points: &[(f64, f64)], flags: u32| {
+        let mut path = BoundaryPath::new();
+        path.flags = BoundaryPathFlags::from_bits(flags);
+        path.add_edge(BoundaryEdge::Polyline(PolylineEdge::new(
+            points.iter().map(|&(x, y)| Vector2::new(x, y)).collect(),
+            true,
+        )));
+        path
+    };
+    let l = [(0.0, 0.0), (40.0, 0.0), (40.0, 20.0), (20.0, 20.0), (20.0, 40.0), (0.0, 40.0)];
+    let island = [(2.0, 12.0), (18.0, 12.0), (18.0, 18.0), (2.0, 18.0)];
+    // Each box lies wholly inside the L; the first overlaps the island, the
+    // third the second (kept, being listed first).
+    let boxes = [
+        [(4.0, 15.0), (16.0, 15.0), (16.0, 26.0), (4.0, 26.0)],
+        [(30.0, 2.0), (38.0, 2.0), (38.0, 10.0), (30.0, 10.0)],
+        [(24.0, 4.0), (34.0, 4.0), (34.0, 8.0), (24.0, 8.0)],
+    ];
+    for style in [crate::entities::HatchStyleType::Outer, crate::entities::HatchStyleType::Normal] {
+        let mut doc = doc();
+        let mut pattern = crate::entities::HatchPattern::new("ANSI31");
+        pattern.lines.push(crate::entities::HatchPatternLine {
+            angle: std::f64::consts::FRAC_PI_4,
+            base_point: Vector2::new(0.0, 0.0),
+            offset: Vector2::new(-0.0884, 0.0884),
+            dash_lengths: Vec::new(),
+        });
+        let mut hatch = Hatch::with_pattern(pattern);
+        hatch.style = style;
+        hatch.paths.push(ring(&l, 1));
+        hatch.paths.push(ring(&island, 16));
+        for b in &boxes {
+            hatch.paths.push(ring(b, 8));
+        }
+        doc.add_entity(EntityType::Hatch(Box::new(hatch))).unwrap();
+        let options = CompileOptions { max_hatch_pattern_lines: Some(16), ..Default::default() };
+        let scene = compile(&doc, &options);
+        assert_eq!(scene.fills.len(), 1);
+        let triangles = &scene.fills[0].triangles;
+        let painted = |x: f64, y: f64| {
+            triangles.chunks_exact(3).any(|t| {
+                let side = |a: Vector3, b: Vector3| (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x);
+                let (d1, d2, d3) = (side(t[0], t[1]), side(t[1], t[2]), side(t[2], t[0]));
+                !((d1 < 0.0 || d2 < 0.0 || d3 < 0.0) && (d1 > 0.0 || d2 > 0.0 || d3 > 0.0))
+            })
+        };
+        for (x, y) in [(25.0, 22.0), (30.0, 32.0), (35.0, 30.0), (22.0, 38.0)] {
+            assert!(!painted(x, y), "{style:?}: the concavity at ({x}, {y}) is painted");
+        }
+        assert!(painted(2.0, 30.0), "{style:?}: the L's band is painted");
+        assert!(!painted(10.0, 13.0), "{style:?}: the island is painted");
+        // The box listed first keeps its label clear; the ones that overlap
+        // a hole do not.
+        assert!(!painted(34.0, 9.0), "{style:?}: the kept text box is painted");
+        assert!(painted(26.0, 6.0), "{style:?}: the dropped text box is not painted");
+        assert!(painted(10.0, 22.0), "{style:?}: the box over the island is not painted");
+        let area: f64 = triangles
+            .chunks_exact(3)
+            .map(|t| ((t[1].x - t[0].x) * (t[2].y - t[0].y) - (t[2].x - t[0].x) * (t[1].y - t[0].y)).abs() / 2.0)
+            .sum();
+        // The L (1200) less the island (96) and the kept box (64).
+        assert!((area - 1040.0).abs() < 1e-6, "{style:?}: the fill covers {area}");
+    }
 }

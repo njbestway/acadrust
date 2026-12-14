@@ -1424,6 +1424,7 @@ fn dwg_overall_viewport_is_not_the_last_active_one() {
     let model = doc
         .add_entity_to_layout(EntityType::Viewport(Box::new(Viewport::new())), "Layout1")
         .unwrap();
+    #[expect(clippy::iter_over_hash_type, reason = "each value is changed on its own")]
     for object in doc.objects.values_mut() {
         if let acadrust::objects::ObjectType::Layout(layout) = object {
             if layout.name == "Layout1" {
@@ -2964,7 +2965,7 @@ fn dxf_roundtrip_complex_linetype_shape() {
     lt.elements.push(space);
     lt.pattern_length = 7.0;
 
-    doc.line_types.add(lt).ok();
+    _ = doc.line_types.add(lt);
 
     let rt = dxf_roundtrip(doc);
     let rt_lt = rt.line_types.get("SHAPELT").expect("linetype lost");
@@ -3002,7 +3003,7 @@ fn complex_linetype_upright_rotation_roundtrip() {
         lt.elements.push(LineTypeElement::dash(0.5));
         lt.elements.push(text);
         lt.pattern_length = 0.7;
-        doc.line_types.add(lt).ok();
+        _ = doc.line_types.add(lt);
         doc
     };
     let upright = |doc: &CadDocument| {
@@ -3046,7 +3047,7 @@ fn dxf_roundtrip_complex_linetype_text() {
     lt.elements.push(dash);
     lt.pattern_length = 3.0;
 
-    doc.line_types.add(lt).ok();
+    _ = doc.line_types.add(lt);
 
     let rt = dxf_roundtrip(doc);
     let rt_lt = rt.line_types.get("TEXTLT").expect("linetype lost");
@@ -3081,7 +3082,7 @@ fn dwg_roundtrip_complex_linetype_shape() {
     lt.elements.push(dash);
     lt.pattern_length = 4.0;
 
-    doc.line_types.add(lt).ok();
+    _ = doc.line_types.add(lt);
 
     let rt = dwg_roundtrip(&doc);
     let rt_lt = rt.line_types.get("SHAPELT").expect("linetype lost");
@@ -3104,7 +3105,7 @@ fn xdata_record_survives_dwg_roundtrip(version: DxfVersion) {
     let mut doc = CadDocument::with_version(version);
     let mut app = AppId::new("DEMO_SURVEY");
     app.handle = doc.allocate_handle();
-    let _ = doc.app_ids.add(app);
+    doc.app_ids.add(app).unwrap();
     let h = doc
         .add_entity(EntityType::Point(Point::from_coords(5.0, 6.0, 0.0)))
         .expect("add point");

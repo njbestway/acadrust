@@ -45,7 +45,7 @@ fn roundtrip(doc: &CadDocument, tag: &str) -> CadDocument {
         .expect("DWG reopen failed")
         .read()
         .expect("DWG read failed");
-    let _ = std::fs::remove_file(&path);
+    std::fs::remove_file(&path).unwrap();
     back
 }
 
@@ -181,7 +181,7 @@ fn gravity_network_survives_save_reopen_with_connections() {
         .unwrap()
         .get("AECC_NETWORK_PART_DEFS")
         .expect("the part definitions dictionary");
-    let ObjectType::Dictionary(d) = back.objects.get(&defs).unwrap() else {
+    let ObjectType::Dictionary(d) = &back.objects[&defs] else {
         panic!("AECC_NETWORK_PART_DEFS is not a dictionary");
     };
     assert!(d.len() >= 3, "a definition per distinct size: {}", d.len());
@@ -356,8 +356,8 @@ fn structure_of_a_catalog_size_carries_its_fields() {
     ensure_civil(&mut doc).unwrap();
     let net = add_pipe_network(&mut doc, "RT-SIZES", None).unwrap();
     let s = add_structure_of_size(&mut doc, net, family, &[("SID", 72.0), ("SRS", 96.0)], v(5.0, 6.0, 0.0), 0.0).unwrap();
-    assert!(add_structure_of_size(&mut doc, net, family, &[("SID", 50.0)], v(0.0, 0.0, 0.0), 0.0).is_err());
-    assert!(add_structure_of_size(&mut doc, net, family, &[("SFD", 18.0)], v(0.0, 0.0, 0.0), 0.0).is_err());
+    add_structure_of_size(&mut doc, net, family, &[("SID", 50.0)], v(0.0, 0.0, 0.0), 0.0).unwrap_err();
+    add_structure_of_size(&mut doc, net, family, &[("SFD", 18.0)], v(0.0, 0.0, 0.0), 0.0).unwrap_err();
 
     let back = roundtrip(&doc, "structure-size");
     let st = entity(&back, s);

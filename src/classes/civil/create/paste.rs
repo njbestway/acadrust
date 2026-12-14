@@ -56,7 +56,7 @@ fn leaves(doc: &CadDocument, h: Handle, path: &mut Vec<Handle>, out: &mut Vec<Tr
             }
             path.pop();
         }
-        None => out.push(source_triangles(doc, h).map_err(|_| invalid("a pasted surface is not a surface with triangles"))?),
+        None => out.push(source_triangles(doc, h).map_err(|_about_a_merge| invalid("a pasted surface is not a surface with triangles"))?),
     }
     Ok(())
 }
@@ -224,6 +224,7 @@ pub fn rebuild_surfaces_pasting(doc: &mut CadDocument, changed: Handle) -> Resul
     let mut reached: HashSet<Handle> = HashSet::new();
     let mut todo = vec![changed];
     while let Some(h) = todo.pop() {
+        #[expect(clippy::iter_over_hash_type, reason = "fills a set")]
         for (s, list) in &pastes {
             if list.contains(&h) && reached.insert(*s) {
                 todo.push(*s);
@@ -460,7 +461,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("civil-paste-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         assert_eq!(drawn(&back, h), drawn(&doc, h));
         let Some(EntityType::Extended(x)) = back.get_entity(h) else { panic!() };
         let ExtendedEntityData::Arch(a) = &x.data else { panic!() };
@@ -581,9 +582,9 @@ mod tests {
         let mut doc = drawing();
         let (og, strip, _) = stack(&mut doc);
         let nothing = doc.allocate_handle();
-        assert!(add_tin_surface_composite(&mut doc, "C", &[], None).is_err());
-        assert!(add_tin_surface_composite(&mut doc, "C", &[og, og], None).is_err());
-        assert!(add_tin_surface_composite(&mut doc, "C", &[og, nothing], None).is_err());
+        add_tin_surface_composite(&mut doc, "C", &[], None).unwrap_err();
+        add_tin_surface_composite(&mut doc, "C", &[og, og], None).unwrap_err();
+        add_tin_surface_composite(&mut doc, "C", &[og, nothing], None).unwrap_err();
         let inner = add_tin_surface_composite(&mut doc, "INNER", &[og, strip], None).unwrap();
         let outer = add_tin_surface_composite(&mut doc, "OUTER", &[inner], None).unwrap();
         let before = drawn(&doc, inner);
@@ -617,7 +618,7 @@ mod tests {
         assert!(rebuild_tin_surface(&mut doc, sq).is_err());
         let (og, _, _) = stack(&mut doc);
         let h = add_tin_surface_composite(&mut doc, "C", &[og, sq], None).unwrap();
-        assert!(rebuild_tin_surface(&mut doc, h).is_ok());
+        rebuild_tin_surface(&mut doc, h).unwrap();
         assert!((elevation(&drawn(&doc, h), 5.0, 5.0).unwrap() - 5.0).abs() < 1e-9);
     }
 
@@ -632,7 +633,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("civil-composite-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let mut back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         assert_eq!(drawn(&back, h), drawn(&doc, h));
         rebuild_tin_surface(&mut back, h).unwrap();
         assert_eq!(drawn(&back, h), drawn(&doc, h));

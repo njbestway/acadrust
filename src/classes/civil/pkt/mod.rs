@@ -43,6 +43,7 @@ pub use build::{EDITOR_NAMESPACES, EDITOR_PRODUCT, EDITOR_VERSION, EDITOR_VERSIO
 pub use layout::{layout, PktLayout, PktLayoutLink, PktLayoutPoint, PktLayoutShape, PktSide, PktValue};
 
 use crate::error::DxfError;
+use std::fmt::Write as _;
 use xml::{Element, Node};
 
 fn err(m: impl Into<String>) -> DxfError {
@@ -721,7 +722,7 @@ fn content_types(pkg: &PktPackage) -> String {
     for x in exts {
         if !seen.contains(&x) {
             seen.push(x);
-            out.push_str(&format!("<Default Extension=\"{x}\" ContentType=\"\" />"));
+            write!(out, "<Default Extension=\"{x}\" ContentType=\"\" />").unwrap();
         }
     }
     out.push_str("</Types>");
@@ -770,7 +771,7 @@ pub fn read_pkt(bytes: &[u8]) -> Result<PktPackage, DxfError> {
     let get = |n: &str| archive.iter().find(|p| p.0 == n).map(|p| p.1.as_slice());
     let doc = |n: &str| -> Result<Element, DxfError> {
         let b = get(n).ok_or_else(|| err(format!("no part {n}")))?;
-        xml::parse(std::str::from_utf8(b).map_err(|_| err(format!("{n} is not UTF-8")))?).map_err(|m| err(format!("{n}: {m}")))
+        xml::parse(std::str::from_utf8(b).map_err(|e| err(format!("{n} is not UTF-8: {e}")))?).map_err(|m| err(format!("{n}: {m}")))
     };
     let atc_name = archive.iter().find(|p| p.0.ends_with(".atc")).ok_or_else(|| err("no tool catalog"))?.0.clone();
     let mut pkg = PktPackage::default();
@@ -791,12 +792,12 @@ pub fn read_pkt(bytes: &[u8]) -> Result<PktPackage, DxfError> {
     for g in datas.first("Groups").map(|g| g.elements().collect::<Vec<_>>()).unwrap_or_default() {
         let mut items = Vec::new();
         for i in g.first("Items").map(|i| i.elements().collect::<Vec<_>>()).unwrap_or_default() {
-            items.push((attr(i, "Name")?.to_string(), attr(i, "DisplayName")?.to_string(), attr(i, "Key")?.parse().map_err(|_| err("enumeration key"))?));
+            items.push((attr(i, "Name")?.to_string(), attr(i, "DisplayName")?.to_string(), attr(i, "Key")?.parse().map_err(|e| err(format!("enumeration key: {e}")))?));
         }
         pkg.enum_groups.push(PktEnumGroup { name: attr(g, "Name")?.to_string(), items });
     }
     pkg.defined_variables = datas.first("DefinedVariables").map(|d| d.elements().map(|s| s.inner_text()).collect()).unwrap_or_default();
-    let xaml_text = std::str::from_utf8(get(&format!("{p}.xaml")).ok_or_else(|| err("no workflow"))?).map_err(|_| err("workflow is not UTF-8"))?;
+    let xaml_text = std::str::from_utf8(get(&format!("{p}.xaml")).ok_or_else(|| err("no workflow"))?).map_err(|e| err(format!("workflow is not UTF-8: {e}")))?;
     xaml::read(xaml_text, &mut pkg)?;
     if !pkg.preview_png_name.is_empty() {
         pkg.preview_png = Some(get(&pkg.preview_png_name).ok_or_else(|| err("no preview image part"))?.to_vec());
@@ -813,7 +814,7 @@ pub fn read_pkt(bytes: &[u8]) -> Result<PktPackage, DxfError> {
     }
     // The editor writes an (empty) code part; an installed catalog has none.
     if let Some(c) = get(&format!("{p}.cdmd")) {
-        let stored = xml::parse(std::str::from_utf8(c).map_err(|_| err("the code part is not UTF-8"))?).map_err(|m| err(format!(".cdmd: {m}")))?;
+        let stored = xml::parse(std::str::from_utf8(c).map_err(|e| err(format!("the code part is not UTF-8: {e}")))?).map_err(|m| err(format!(".cdmd: {m}")))?;
         if stored.normalized() != cdmd_element().normalized() {
             return Err(err("code data is not supported"));
         }
@@ -920,7 +921,7 @@ fn content_types_from(archive: &[(String, Vec<u8>)]) -> String {
     exts.dedup();
     let mut out = format!("\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?><Types xmlns=\"{TYPES}\">");
     for x in exts {
-        out.push_str(&format!("<Default Extension=\"{x}\" ContentType=\"\" />"));
+        write!(out, "<Default Extension=\"{x}\" ContentType=\"\" />").unwrap();
     }
     out.push_str("</Types>");
     out

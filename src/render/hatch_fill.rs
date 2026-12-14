@@ -3,10 +3,10 @@
 //! `Normal` keeps odd-parity islands. `Outer` fills only the outermost band.
 //! `Ignore` fills the outer ring and drops every island.
 
-use crate::entities::{Hatch, HatchStyleType};
+use crate::entities::{BoundaryPathFlags, Hatch, HatchStyleType};
 use crate::types::{Color, Vector2, Vector3};
 
-use super::curves::{path_rings, to_world};
+use super::curves::{path_ring, to_world};
 
 #[derive(Clone, Copy)]
 struct V {
@@ -35,17 +35,44 @@ pub(crate) fn solid_hatch(
     hatch: &Hatch,
     color_of: &dyn Fn(Color) -> [u8; 3],
 ) -> (Vec<Vector3>, Vec<[u8; 3]>) {
-    let rings: Vec<Vec<V>> = path_rings(hatch)
-        .into_iter()
-        .map(|ring| ring.into_iter().map(V::from_point).collect())
-        .collect();
+    // A text box path (flag 8) only keeps a label clear inside the area:
+    // it never fills on its own, and it holds no boundary ring.
+    let (rings, text_boxes): (Vec<Vec<V>>, Vec<bool>) = hatch
+        .paths
+        .iter()
+        .map(|path| (path_ring(hatch, path), path.flags.bits() & BoundaryPathFlags::TEXTBOX.bits() != 0))
+        .filter(|(ring, _)| ring.len() >= 3)
+        .map(|(ring, text_box)| (ring.into_iter().map(V::from_point).collect(), text_box))
+        .unzip();
     if rings.is_empty() {
         return (Vec::new(), Vec::new());
     }
-    let parents = parents_of(&rings);
+    let mut parents = parents_of(&rings, &text_boxes);
+    // A text box that crosses the ring it lies in, or overlaps another hole
+    // (an island or a text box kept before it), would hand the triangulator
+    // a hole outside its outer ring or overlapping holes, and the fill would
+    // leak past the boundary. Such a box keeps no label clear: it is dropped.
+    for index in 0..rings.len() {
+        if !text_boxes[index] {
+            continue;
+        }
+        let keep = parents[index].is_some_and(|parent| {
+            lies_within(&rings[index], &rings[parent])
+                && (0..rings.len()).all(|other| {
+                    other == index
+                        || other == parent
+                        || (text_boxes[other] && parents[other].is_none())
+                        || (text_boxes[other] && other > index)
+                        || !overlaps(&rings[index], &rings[other])
+                })
+        });
+        if !keep {
+            parents[index] = None;
+        }
+    }
     let mut triangles = Vec::new();
     for (index, _) in rings.iter().enumerate() {
-        if parents[index].is_some() {
+        if parents[index].is_some() || text_boxes[index] {
             continue;
         }
         match hatch.style {
@@ -133,20 +160,52 @@ fn triangulate(outer: &[V], holes: &[&[V]]) -> Vec<V> {
         .collect()
 }
 
-fn parents_of(rings: &[Vec<V>]) -> Vec<Option<usize>> {
+/// A point of `ring` that is not on `other`'s boundary, where inside and
+/// outside can be told apart: loops of a hatch often share corners and
+/// edges. A corner when one is clear, else the middle of an edge.
+fn clear_of(ring: &[V], other: &[V]) -> Vector2 {
+    let corners = ring.iter().map(|p| Vector2::new(p.x, p.y));
+    let middles = (0..ring.len()).map(|i| {
+        let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+        Vector2::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0)
+    });
+    corners
+        .chain(middles)
+        .find(|point| !on_boundary(other, *point))
+        .unwrap_or(Vector2::new(ring[0].x, ring[0].y))
+}
+
+fn on_boundary(ring: &[V], point: Vector2) -> bool {
+    (0..ring.len()).any(|i| {
+        let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let long = dx * dx + dy * dy;
+        let along = if long > 0.0 {
+            (((point.x - a.x) * dx + (point.y - a.y) * dy) / long).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let (x, y) = (a.x + along * dx - point.x, a.y + along * dy - point.y);
+        // A millionth of the edge: drawing coordinates can be in the millions.
+        x * x + y * y <= (long * 1e-12).max(1e-12)
+    })
+}
+
+fn parents_of(rings: &[Vec<V>], text_boxes: &[bool]) -> Vec<Option<usize>> {
     let mut parents = vec![None; rings.len()];
     for (index, ring) in rings.iter().enumerate() {
-        let sample = Vector2::new(ring[0].x, ring[0].y);
+        let area = signed_area(ring).abs();
         let mut parent = None;
         let mut parent_area = f64::MAX;
         for (other, candidate) in rings.iter().enumerate() {
-            if other == index {
+            if other == index || text_boxes[other] {
                 continue;
             }
-            let area = signed_area(candidate).abs();
-            if area < parent_area && contains(candidate, sample) {
+            let around = signed_area(candidate).abs();
+            if around < parent_area && around > area && contains(candidate, clear_of(ring, candidate))
+            {
                 parent = Some(other);
-                parent_area = area;
+                parent_area = around;
             }
         }
         parents[index] = parent;
@@ -260,6 +319,48 @@ fn signed_area(ring: &[V]) -> f64 {
         area += point.x * next.y - next.x * point.y;
     }
     area * 0.5
+}
+
+/// Whether `inner` lies wholly inside `outer`: every vertex inside and no edge
+/// crossing one of `outer`'s.
+fn lies_within(inner: &[V], outer: &[V]) -> bool {
+    let edges = |ring: &[V]| {
+        let n = ring.len();
+        (0..n).map(move |i| (ring[i], ring[(i + 1) % n])).collect::<Vec<_>>()
+    };
+    let outer_edges = edges(outer);
+    inner
+        .iter()
+        .all(|point| contains(outer, Vector2::new(point.x, point.y)))
+        && edges(inner).iter().all(|&(a, b)| {
+            outer_edges
+                .iter()
+                .all(|&(c, d)| !segments_cross(a, b, c, d))
+        })
+}
+
+/// Whether two rings share area: an edge of one crosses an edge of the
+/// other, or one holds a vertex of the other.
+fn overlaps(a: &[V], b: &[V]) -> bool {
+    let inside = |ring: &[V], point: V| contains(ring, Vector2::new(point.x, point.y));
+    let edge = |ring: &[V], i: usize| (ring[i], ring[(i + 1) % ring.len()]);
+    inside(a, b[0])
+        || inside(b, a[0])
+        || (0..a.len()).any(|i| {
+            let (p, q) = edge(a, i);
+            (0..b.len()).any(|j| {
+                let (r, s) = edge(b, j);
+                segments_cross(p, q, r, s)
+            })
+        })
+}
+
+/// Whether segments `ab` and `cd` cross at a point inside both.
+fn segments_cross(a: V, b: V, c: V, d: V) -> bool {
+    let side = |p: V, q: V, r: V| (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+    let (d1, d2) = (side(a, b, c), side(a, b, d));
+    let (d3, d4) = (side(c, d, a), side(c, d, b));
+    d1 * d2 < 0.0 && d3 * d4 < 0.0
 }
 
 fn contains(ring: &[V], point: Vector2) -> bool {

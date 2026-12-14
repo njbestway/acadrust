@@ -8,6 +8,7 @@
 use std::sync::OnceLock;
 
 use super::shx::{parse_shx, write_shapes10, ShapeFont};
+use std::fmt::Write as _;
 
 const ABOVE: u8 = 72;
 const BELOW: u8 = 20;
@@ -1605,7 +1606,7 @@ fn encode_shp() -> String {
         let name_end = record.iter().position(|byte| *byte == 0).unwrap();
         let name = std::str::from_utf8(&record[..name_end]).unwrap();
         let codes = &record[name_end + 1..];
-        text.push_str(&format!("*{number},{},{name}\n", codes.len()));
+        writeln!(text, "*{number},{},{name}", codes.len()).unwrap();
         text.push_str(&format_codes(codes));
         text.push('\n');
     }
@@ -1622,7 +1623,6 @@ fn format_codes(codes: &[u8]) -> String {
         let signed = match code {
             8 => 2,
             9 => {
-                let start = parts.len();
                 while index + 1 < codes.len() {
                     let dx = codes[index] as i8;
                     let dy = codes[index + 1] as i8;
@@ -1633,7 +1633,6 @@ fn format_codes(codes: &[u8]) -> String {
                         break;
                     }
                 }
-                let _ = start;
                 0
             }
             _ => 0,

@@ -45,7 +45,7 @@ pub fn read(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, DxfError> {
         let name_len = u16_at(bytes, at + 28)? as usize;
         let extra = u16_at(bytes, at + 30)? as usize + u16_at(bytes, at + 32)? as usize;
         let local = u32_at(bytes, at + 42)? as usize;
-        let name = String::from_utf8(bytes.get(at + 46..at + 46 + name_len).ok_or_else(|| bad("truncated"))?.to_vec()).map_err(|_| bad("name is not UTF-8"))?;
+        let name = String::from_utf8(bytes.get(at + 46..at + 46 + name_len).ok_or_else(|| bad("truncated"))?.to_vec()).map_err(|e| bad(&format!("name is not UTF-8: {e}")))?;
         at += 46 + name_len + extra;
         if u32_at(bytes, local)? != 0x0403_4B50 {
             return Err(bad("bad local header"));
@@ -144,13 +144,22 @@ mod tests {
         for at in [22, central + 24] {
             z[at..at + 4].copy_from_slice(&10u32.to_le_bytes());
         }
-        assert!(super::read(&z).is_err());
+        super::read(&z).unwrap_err();
         // A header claiming more than a part may hold is refused before
         // anything is reserved.
         let mut z = super::write(&[("b".to_string(), b"x".to_vec())]).unwrap();
         let central = z.windows(4).rposition(|w| w == [0x50, 0x4B, 0x01, 0x02]).unwrap();
         z[central + 24..central + 28].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert!(super::read(&z).is_err());
+        super::read(&z).unwrap_err();
+    }
+
+    #[test]
+    fn a_part_name_that_is_not_utf8_names_the_byte() {
+        let mut z = super::write(&[("ab".to_string(), Vec::new())]).unwrap();
+        let central = z.windows(4).rposition(|w| w == [0x50, 0x4B, 0x01, 0x02]).unwrap();
+        z[central + 47] = 0xFF;
+        let error = super::read(&z).unwrap_err().to_string();
+        assert!(error.contains("from index 1"), "{error}");
     }
 
     #[test]

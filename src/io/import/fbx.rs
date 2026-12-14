@@ -63,46 +63,49 @@ impl FbxNode {
     }
 
     pub(crate) fn prop_str(&self, index: usize) -> Option<&str> {
-        self.properties.get(index).and_then(|p| match p {
+        let p = self.properties.get(index)?;
+        match p {
             FbxProp::Str(s) => Some(s.as_str()),
             _ => None,
-        })
+        }
     }
 
     pub(crate) fn prop_i64(&self, index: usize) -> Option<i64> {
-        self.properties.get(index).and_then(|p| match p {
+        let p = self.properties.get(index)?;
+        match p {
             FbxProp::I64(v) => Some(*v),
             FbxProp::I32(v) => Some(*v as i64),
             FbxProp::I16(v) => Some(*v as i64),
             _ => None,
-        })
+        }
     }
 
     pub(crate) fn prop_f64(&self, index: usize) -> Option<f64> {
-        self.properties
-            .get(index)
-            .and_then(|property| match property {
-                FbxProp::F64(value) => Some(*value),
-                FbxProp::F32(value) => Some(*value as f64),
-                FbxProp::I64(value) => Some(*value as f64),
-                FbxProp::I32(value) => Some(*value as f64),
-                FbxProp::I16(value) => Some(*value as f64),
-                _ => None,
-            })
+        let property = self.properties.get(index)?;
+        match property {
+            FbxProp::F64(value) => Some(*value),
+            FbxProp::F32(value) => Some(*value as f64),
+            FbxProp::I64(value) => Some(*value as f64),
+            FbxProp::I32(value) => Some(*value as f64),
+            FbxProp::I16(value) => Some(*value as f64),
+            _ => None,
+        }
     }
 
     pub(crate) fn prop_f64_array(&self, index: usize) -> Option<&Vec<f64>> {
-        self.properties.get(index).and_then(|p| match p {
+        let p = self.properties.get(index)?;
+        match p {
             FbxProp::ArrayF64(v) => Some(v),
             _ => None,
-        })
+        }
     }
 
     pub(crate) fn prop_i32_array(&self, index: usize) -> Option<&Vec<i32>> {
-        self.properties.get(index).and_then(|p| match p {
+        let p = self.properties.get(index)?;
+        match p {
             FbxProp::ArrayI32(v) => Some(v),
             _ => None,
-        })
+        }
     }
 }
 
@@ -446,7 +449,8 @@ fn read_fbx_property(data: &[u8], cursor: &mut Cursor<&[u8]>) -> Result<FbxProp>
 
     match type_code {
         b'C' => {
-            let _ = cursor.read_u8();
+            // A boolean, not kept.
+            cursor.set_position(cursor.position() + 1);
             Ok(FbxProp::Ignored)
         }
         b'Y' => {
@@ -572,7 +576,7 @@ fn read_array_f64(data: &[u8], cursor: &mut Cursor<&[u8]>) -> Result<FbxProp> {
 
 fn read_array_f32(data: &[u8], cursor: &mut Cursor<&[u8]>) -> Result<FbxProp> {
     let (count, encoding, compressed_len) = read_array_header(cursor)?;
-    let _ = decompress_array_data(data, cursor, encoding, compressed_len, 4, count)?;
+    decompress_array_data(data, cursor, encoding, compressed_len, 4, count)?;
     Ok(FbxProp::Ignored)
 }
 
@@ -590,13 +594,13 @@ fn read_array_i32(data: &[u8], cursor: &mut Cursor<&[u8]>) -> Result<FbxProp> {
 
 fn read_array_i64(data: &[u8], cursor: &mut Cursor<&[u8]>) -> Result<FbxProp> {
     let (count, encoding, compressed_len) = read_array_header(cursor)?;
-    let _ = decompress_array_data(data, cursor, encoding, compressed_len, 8, count)?;
+    decompress_array_data(data, cursor, encoding, compressed_len, 8, count)?;
     Ok(FbxProp::Ignored)
 }
 
 fn read_array_bool(data: &[u8], cursor: &mut Cursor<&[u8]>) -> Result<FbxProp> {
     let (count, encoding, compressed_len) = read_array_header(cursor)?;
-    let _ = decompress_array_data(data, cursor, encoding, compressed_len, 1, count)?;
+    decompress_array_data(data, cursor, encoding, compressed_len, 1, count)?;
     Ok(FbxProp::Ignored)
 }
 
@@ -1218,6 +1222,6 @@ Connections: {
         data.push(1); // name_len
         data.push(b'A'); // name
         let res = parse_binary_fbx(&data);
-        assert!(res.is_err());
+        res.unwrap_err();
     }
 }

@@ -73,6 +73,7 @@ impl DwgWriter {
         prepare_map_image_class(&mut prepared);
         prepare_unique_seqends(&mut prepared);
         prepare_database_references(&mut prepared);
+        prepare_xdata_apps(&mut prepared);
         prepare_table_keys(&mut prepared);
         prepare_active_viewport_elevation(&mut prepared);
         prepare_roundtrip_records(&mut prepared);
@@ -138,7 +139,7 @@ impl DwgWriter {
             write_ac15(&mut output, document, version)
         };
         if perf {
-            eprintln!(
+            diagnostic!(
                 "[perf] dwg-write total={:.1}ms version={:?} entities={} objects={}",
                 started.elapsed().as_secs_f64() * 1000.0,
                 version,
@@ -173,6 +174,7 @@ impl DwgWriter {
         prepare_map_image_class(&mut prepared);
         prepare_unique_seqends(&mut prepared);
         prepare_database_references(&mut prepared);
+        prepare_xdata_apps(&mut prepared);
         prepare_table_keys(&mut prepared);
         prepare_active_viewport_elevation(&mut prepared);
         prepare_roundtrip_records(&mut prepared);
@@ -348,7 +350,7 @@ fn validate_xdata_sizes(document: &CadDocument) -> Result<()> {
         }
     }
     // Table records, dictionaries and other non-entity objects (#849).
-    for (handle, xdata) in &document.object_xdata {
+    for (handle, xdata) in crate::document::in_key_order(&document.object_xdata) {
         check(*handle, xdata)?;
     }
     Ok(())
@@ -444,7 +446,7 @@ fn validate_unknown_records(document: &CadDocument) -> Result<()> {
             }
         }
     }
-    for object in document.objects.values() {
+    for (_, object) in objects_in_handle_order(document) {
         if let crate::objects::ObjectType::Arch(object) = object {
             if object.raw_dwg_data.is_none()
                 || object
@@ -891,6 +893,7 @@ pub(crate) fn prepare_database_references(document: &mut std::borrow::Cow<'_, Ca
                 }
             }
         }
+        #[expect(clippy::iter_over_hash_type, reason = "each value is changed on its own")]
         for object in output.objects.values_mut() {
             if let ObjectType::Layout(layout) = object {
                 layout.owner = layout_dictionary;
@@ -1088,6 +1091,16 @@ fn prepare_plot_style_name_dictionary(document: &mut std::borrow::Cow<'_, CadDoc
         .insert(handle, ObjectType::DictionaryWithDefault(promoted));
 }
 
+/// XDATA names an application; AutoCAD writes its APPID record itself. A
+/// document built in memory may name one with no record, and the writer
+/// would drop that XDATA, so the record goes into the copy written.
+pub(crate) fn prepare_xdata_apps(document: &mut std::borrow::Cow<'_, CadDocument>) {
+    let missing = document.unregistered_xdata_apps();
+    if !missing.is_empty() {
+        document.to_mut().register_apps(missing);
+    }
+}
+
 /// Re-key symbol-table entries that were renamed in place.
 ///
 /// Tables key entries by the name captured at insertion, so a caller that
@@ -1114,6 +1127,7 @@ fn prepare_roundtrip_records(document: &mut std::borrow::Cow<'_, CadDocument>) {
     }
     let key_of = |value: &XRecordValue| value.as_string().map(str::to_string);
     let mut drops: Vec<(Handle, Handle, String, bool)> = Vec::new();
+    #[expect(clippy::iter_over_hash_type, reason = "the records to drop are sorted below")]
     for (handle, object) in &document.objects {
         let roundtrip_owner = match object {
             // Only a record the style's values were restored from stands in
@@ -1164,6 +1178,7 @@ fn prepare_roundtrip_records(document: &mut std::borrow::Cow<'_, CadDocument>) {
     if drops.is_empty() {
         return;
     }
+    drops.sort_unstable();
     let document = document.to_mut();
     for (owner, dictionary, name, is_visual_style) in drops {
         let mut now_empty = false;
@@ -1529,7 +1544,7 @@ fn add_mleader_version_xdata(document: &mut CadDocument) {
     if !document.app_ids.contains(MLEADER_VERSION_APP) {
         let mut app = crate::tables::AppId::new(MLEADER_VERSION_APP);
         app.handle = document.allocate_handle();
-        let _ = document.app_ids.add(app);
+        document.app_ids.add_missing(app);
     }
     for handle in styles {
         let mut record = ExtendedDataRecord::new(MLEADER_VERSION_APP);
@@ -1884,6 +1899,13 @@ fn prepare_header(
         }
     }
 
+    // CPSNID names a plot style placeholder; when it isn't written, new
+    // objects go back to ByLayer rather than pointing at nothing.
+    if h.current_plotstyle_type == 3 && !emitted(h.current_plotstyle_handle) {
+        h.current_plotstyle_handle = Handle::NULL;
+        h.current_plotstyle_type = 0;
+    }
+
     // R2007+: current_material_handle — validate against emitted objects.
     // Unsupported raw materials may be dropped during a version conversion.
     {
@@ -2017,6 +2039,7 @@ fn find_root_dict_handle(
     let mut best_handle = Handle::NULL;
     let mut best_entry_count = 0usize;
 
+    #[expect(clippy::iter_over_hash_type, reason = "a tie goes to the highest handle")]
     for (handle, obj) in objects {
         if let ObjectType::Dictionary(dict) = obj {
             if dict.owner.is_null() {
@@ -2070,7 +2093,7 @@ fn write_ac15<W: Write + Seek>(
         class_counts_complete,
     ) = obj_writer.write_with_class_metadata();
     if std::env::var_os("PERF").is_some() {
-        eprintln!(
+        diagnostic!(
             "[perf] dwg-write objects={:.1}ms bytes={} handles={} format=ac15",
             objects_started.elapsed().as_secs_f64() * 1000.0,
             obj_data.len(),
@@ -2177,7 +2200,7 @@ fn write_ac18<W: Write + Seek>(
         class_counts_complete,
     ) = obj_writer.write_with_class_metadata();
     if std::env::var_os("PERF").is_some() {
-        eprintln!(
+        diagnostic!(
             "[perf] dwg-write objects={:.1}ms bytes={} handles={} format=ac18",
             objects_started.elapsed().as_secs_f64() * 1000.0,
             obj_data.len(),
@@ -2377,7 +2400,7 @@ fn write_ac21_impl<W: Write + Seek>(
         class_counts_complete,
     ) = obj_writer.write_with_class_metadata();
     if std::env::var_os("PERF").is_some() {
-        eprintln!(
+        diagnostic!(
             "[perf] dwg-write objects={:.1}ms bytes={} handles={} format=ac21",
             objects_started.elapsed().as_secs_f64() * 1000.0,
             obj_data.len(),
@@ -2483,7 +2506,7 @@ fn write_ac21_impl<W: Write + Seek>(
 /// Matches the reference `writeObjFreeSpace`.
 fn build_obj_free_space(
     version: DxfVersion,
-    document: &CadDocument,
+    _document: &CadDocument, // future: use TDUPDATE
     handle_count: usize,
 ) -> Vec<u8> {
     // R2004+: 64-bit fields, 8 + 8 + 8 + 1 + 4 × 16 = 89 bytes.
@@ -2509,9 +2532,6 @@ fn build_obj_free_space(
 
     // Julian datetime (8 bytes)
     // For simplicity, write zeros (ODA-compatible)
-    if version >= DxfVersion::AC1015 {
-        let _ = &document.header; // future: use TDUPDATE
-    }
     data.extend_from_slice(&0i32.to_le_bytes()); // jdate
     data.extend_from_slice(&0i32.to_le_bytes()); // milli
 
@@ -2539,7 +2559,7 @@ fn build_obj_free_space(
 /// two-byte MEASUREMENT value.
 fn build_template(description: &[u8], measurement: i16) -> Result<Vec<u8>> {
     let description_len = i16::try_from(description.len())
-        .map_err(|_| DxfError::InvalidFormat("Template description is too long".into()))?;
+        .map_err(|_out_of_range| DxfError::InvalidFormat("Template description is too long".into()))?;
     if !matches!(measurement, 0 | 1) {
         return Err(DxfError::InvalidFormat(format!(
             "Invalid MEASUREMENT value: {measurement}"
@@ -2941,7 +2961,7 @@ fn build_acds_search_segment(handles: &[u32]) -> Vec<u8> {
 }
 
 /// Build `segidx` segment id=1 with offsets for all other segments.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "the offset and size of each section it indexes")]
 fn build_acds_segidx(
     off_segidx: u32,
     sz_segidx: u32,
@@ -3459,7 +3479,7 @@ mod tests {
 
     #[test]
     fn test_validate_version_r2007_ok() {
-        assert!(validate_version(DxfVersion::AC1021).is_ok());
+        validate_version(DxfVersion::AC1021).unwrap();
     }
 
     #[test]
@@ -3470,17 +3490,17 @@ mod tests {
 
     #[test]
     fn test_validate_version_r2000_ok() {
-        assert!(validate_version(DxfVersion::AC1015).is_ok());
+        validate_version(DxfVersion::AC1015).unwrap();
     }
 
     #[test]
     fn test_validate_version_r2004_ok() {
-        assert!(validate_version(DxfVersion::AC1018).is_ok());
+        validate_version(DxfVersion::AC1018).unwrap();
     }
 
     #[test]
     fn test_validate_version_r2010_ok() {
-        assert!(validate_version(DxfVersion::AC1024).is_ok());
+        validate_version(DxfVersion::AC1024).unwrap();
     }
 
     #[test]
@@ -3608,7 +3628,7 @@ mod tests {
         assert_eq!(&t[..2], &6i16.to_le_bytes());
         assert_eq!(&t[2..8], b"metric");
         assert_eq!(&t[8..], &1i16.to_le_bytes());
-        assert!(build_template(&[], 2).is_err());
+        build_template(&[], 2).unwrap_err();
     }
 
     #[test]
@@ -3738,7 +3758,7 @@ mod tests {
         let mut doc = CadDocument::new();
         doc.version = DxfVersion::AC1027;
         let result = DwgWriter::write_to_vec(&doc);
-        assert!(result.is_ok());
+        result.unwrap();
     }
 
     #[test]
@@ -3746,7 +3766,7 @@ mod tests {
         let mut doc = CadDocument::new();
         doc.version = DxfVersion::AC1032;
         let result = DwgWriter::write_to_vec(&doc);
-        assert!(result.is_ok());
+        result.unwrap();
     }
 
     #[test]
@@ -4043,7 +4063,7 @@ mod tests {
         let mut doc = CadDocument::new();
         doc.version = DxfVersion::AC1015;
         let solid = Solid3D::from_sat(make_sat_sample());
-        let _ = doc.add_entity(EntityType::Solid3D(solid));
+        doc.push_entity(EntityType::Solid3D(solid));
 
         let bytes = DwgWriter::write_to_vec(&doc).expect("write R2000 should succeed");
         assert!(bytes.len() > 200);
@@ -4083,7 +4103,7 @@ mod tests {
         let mut doc = CadDocument::new();
         doc.version = DxfVersion::AC1018;
         let solid = Solid3D::from_sat(make_sat_sample());
-        let _ = doc.add_entity(EntityType::Solid3D(solid));
+        doc.push_entity(EntityType::Solid3D(solid));
 
         let bytes = DwgWriter::write_to_vec(&doc).expect("write R2004 should succeed");
         assert!(bytes.len() > 200);
@@ -4116,7 +4136,7 @@ mod tests {
         let mut doc = CadDocument::new();
         doc.version = DxfVersion::AC1021;
         let solid = Solid3D::from_sat(make_sat_sample());
-        let _ = doc.add_entity(EntityType::Solid3D(solid));
+        doc.push_entity(EntityType::Solid3D(solid));
 
         let bytes = DwgWriter::write_to_vec(&doc).expect("write R2007 should succeed");
         assert!(bytes.len() > 200);
@@ -4150,7 +4170,7 @@ mod tests {
         let mut doc = CadDocument::new();
         doc.version = DxfVersion::AC1015;
         let region = Region::from_sat(make_sat_sample());
-        let _ = doc.add_entity(EntityType::Region(region));
+        doc.push_entity(EntityType::Region(region));
 
         let bytes = DwgWriter::write_to_vec(&doc).expect("write R2000 should succeed");
 
@@ -4181,7 +4201,7 @@ mod tests {
         let mut doc = CadDocument::new();
         doc.version = DxfVersion::AC1018;
         let body = Body::from_sat(make_sat_sample());
-        let _ = doc.add_entity(EntityType::Body(body));
+        doc.push_entity(EntityType::Body(body));
 
         let bytes = DwgWriter::write_to_vec(&doc).expect("write R2004 should succeed");
 
@@ -4212,9 +4232,9 @@ mod tests {
         let mut doc = CadDocument::new();
         doc.version = DxfVersion::AC1024;
 
-        let _ = doc.add_entity(EntityType::Solid3D(Solid3D::from_sat(make_sat_sample())));
-        let _ = doc.add_entity(EntityType::Region(Region::from_sat(make_sat_sample())));
-        let _ = doc.add_entity(EntityType::Body(Body::from_sat(make_sat_sample())));
+        doc.push_entity(EntityType::Solid3D(Solid3D::from_sat(make_sat_sample())));
+        doc.push_entity(EntityType::Region(Region::from_sat(make_sat_sample())));
+        doc.push_entity(EntityType::Body(Body::from_sat(make_sat_sample())));
 
         let bytes = DwgWriter::write_to_vec(&doc).expect("write R2010 should succeed");
 

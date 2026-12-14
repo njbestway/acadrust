@@ -379,7 +379,7 @@ fn file_over_8_mib_refused() {
     bytes.resize(MAX_FILE_BYTES + 1, 0);
     assert_eq!(ShxFont::parse(&bytes).unwrap_err().reason, R::FileTooLarge);
     bytes.truncate(MAX_FILE_BYTES);
-    assert!(ShxFont::parse(&bytes).is_ok());
+    ShxFont::parse(&bytes).unwrap();
 }
 
 #[test]
@@ -390,7 +390,7 @@ fn glyph_codes_over_4096_refused() {
     assert_eq!(font.unwrap_err().reason, R::BadGlyphName);
     ok[0] = 0;
     ok.resize(4097, 0x10);
-    assert!(ShxFont::parse(&shapes(SHAPES10, &[(1, ok.clone())])).is_ok());
+    ShxFont::parse(&shapes(SHAPES10, &[(1, ok.clone())])).unwrap();
     ok.push(0x10);
     assert_eq!(
         ShxFont::parse(&shapes(SHAPES10, &[(1, ok.clone())]))
@@ -427,7 +427,7 @@ fn truncated_file_is_typed_error() {
         bigfont(&[(0x81, 0xFE)], &[(0x8140, vec![0x20, 0])]),
     ];
     for full in files {
-        assert!(ShxFont::parse(&full).is_ok());
+        ShxFont::parse(&full).unwrap();
         let mut typed = 0;
         for cut in 0..full.len() - 1 {
             // every prefix either parses (the tail was optional) or fails with a typed error; never panics
@@ -453,6 +453,7 @@ fn truncated_file_is_typed_error() {
 }
 
 #[test]
+#[expect(clippy::let_underscore_must_use, reason = "only a panic fails this test")]
 fn mutated_files_never_panic() {
     // the deterministic stand-in for a fuzz corpus: flip every byte of three valid files
     let files = [
@@ -490,8 +491,8 @@ fn mutated_files_never_panic() {
                 if let Ok(font) = ShxFont::parse(&bytes) {
                     let codes: Vec<u32> = font.glyphs().map(|g| g.code).collect();
                     for code in codes {
-                        let _ = font.strokes(code, false);
-                        let _ = font.strokes(code, true);
+                        let _: Result<_, _> = font.strokes(code, false);
+                        let _: Result<_, _> = font.strokes(code, true);
                     }
                 }
             }

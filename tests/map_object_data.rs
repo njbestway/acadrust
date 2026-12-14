@@ -105,7 +105,7 @@ fn dxf_to_dwg_to_dxf() {
 /// Map 3D splits a payload into DXF binary chunks of at most 127 bytes.
 #[test]
 fn long_values_span_dxf_chunks() {
-    let owner = "Hé,".to_owned() + &"l".repeat(351) + "o\"'";
+    let owner = format!("Hé,{}o\"'", "l".repeat(351));
     let (document, _) = drawing(&owner);
     let text = String::from_utf8(DxfWriter::new(&document).write_to_vec().unwrap()).unwrap();
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
@@ -142,11 +142,9 @@ fn second_table_and_record_share_the_entity() {
 #[test]
 fn duplicate_table_and_mismatched_values_are_refused() {
     let (mut document, line) = drawing("hello");
-    assert!(document.add_object_data_table(&table()).is_err());
+    document.add_object_data_table(&table()).unwrap_err();
     let table = document.object_data_tables()[0].0;
-    assert!(document
-        .attach_object_data(line, table, &[ObjectDataValue::Integer(1)])
-        .is_err());
+    document.attach_object_data(line, table, &[ObjectDataValue::Integer(1)]).unwrap_err();
 }
 
 /// A descriptor this crate can't read as a table still round-trips.

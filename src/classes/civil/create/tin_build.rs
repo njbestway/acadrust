@@ -4,6 +4,7 @@
 //! boundaries hide triangles, edits change vertices and edges.
 
 use super::tin::{triangulate_in, triangulate_with_corners, Triangulation, CORNER_MARGIN};
+use crate::classes::civil::tin_cut::{along, segment_pieces, Frac};
 use crate::classes::civil::{TinBoundaryType, TinBreaklineType, TinCrossingElevation, TinDefinition, TinLines, TinOperation};
 use crate::types::{Vector2, Vector3};
 use std::collections::{HashMap, HashSet};
@@ -92,7 +93,7 @@ struct Mesh {
     crossing: TinCrossingElevation,
 }
 
-// ponytail: point location and the crossing searches of `force` and
+// ponytail: point location, the crossing search of `force` and the cut of
 // `drape` still scan every triangle or edge (no allocation, but linear per
 // step); a walk from a known triangle when that dominates.
 impl Mesh {
@@ -169,6 +170,13 @@ impl Mesh {
 
     fn vertex_at(&self, p: Vector3) -> Option<usize> {
         (0..self.vertices.len()).find(|i| self.used(*i) && same_plan(self.vertices[*i], p))
+    }
+
+    /// A vertex less than [`SNAP`] from `p` in plan: Civil 3D 2027 drops a
+    /// breakline station that near a station it already kept, measuring
+    /// from the kept one (acadrust#1095).
+    fn vertex_near(&self, p: Vector3) -> Option<usize> {
+        (0..self.vertices.len()).find(|i| self.used(*i) && (self.vertices[*i].x - p.x).hypot(self.vertices[*i].y - p.y) < SNAP)
     }
 
     /// Inserts `p`; a vertex already at its plan position takes its
@@ -390,50 +398,50 @@ impl Mesh {
         }
     }
 
-    /// Elevation of the drawn surface at `p` (plan), from the triangle holding it.
-    fn elevation(&self, p: Vector2) -> Option<f64> {
-        let q = Vector3::new(p.x, p.y, 0.0);
-        let [a, b, c] = self.triangles[self.locate(q)?];
-        let (a, b, c) = (self.vertices[a], self.vertices[b], self.vertices[c]);
-        let area = orient(a, b, c);
-        let (wa, wb) = (orient(b, c, q) / area, orient(c, a, q) / area);
-        Some(wa * a.z + wb * b.z + (1.0 - wa - wb) * c.z)
-    }
-
     /// Lays `line` (closed when `closed`) on the drawn surface without
-    /// moving its edges: from each vertex to the next, the line's points
-    /// and its crossings with the edges as they are when it gets there
-    /// split the triangles, each at the elevation of the surface there.
+    /// moving its edges: each segment is cut against the triangles as they
+    /// are when it gets there (the exact cut of `tin_cut`), and its ends
+    /// and crossings split the triangles, each at the elevation of the
+    /// surface there. A segment stops where it leaves the triangles.
     fn drape(&mut self, line: &[Vector3], closed: bool) {
         let n = if closed { line.len() } else { line.len().saturating_sub(1) };
         let mut last: Option<usize> = None;
         for k in 0..n {
             let (a, b) = (line[k], line[(k + 1) % line.len()]);
-            let mut at = a;
-            for _ in 0..10_000 {
-                let Some(z) = self.elevation(Vector2::new(at.x, at.y)) else { break };
-                let i = self.insert(Vector3::new(at.x, at.y, z), true);
+            let (a, b) = (Vector2::new(a.x, a.y), Vector2::new(b.x, b.y));
+            let Ok(pieces) = segment_pieces(&self.vertices, &self.triangles, 0..self.triangles.len(), a, b) else { continue };
+            // The stretch from the segment's start that the triangles cover,
+            // with the surface elevation at each of its points.
+            let mut stops: Vec<(Frac, f64)> = Vec::new();
+            for p in pieces {
+                match stops.last() {
+                    None if p.from != Frac::ZERO => break,
+                    None => stops.push((p.from, p.from_z)),
+                    Some(&(end, _)) if p.from > end => break,
+                    Some(&(end, _)) if p.to <= end => continue,
+                    Some(_) => {}
+                }
+                stops.push((p.to, p.to_z));
+            }
+            // A closed line's last segment ends on its first point, laid already.
+            if closed && k + 1 == n && stops.last().is_some_and(|s| s.0 == Frac::ONE) {
+                stops.pop();
+            }
+            let points: Vec<Vector3> = stops
+                .iter()
+                .map(|&(t, z)| {
+                    let (x, y) = along(a, b, t);
+                    Vector3::new(x, y, z)
+                })
+                .collect();
+            for p in points {
+                let i = self.insert(p, true);
                 if let (Some(p), Some(i)) = (last, i) {
                     if p != i {
                         self.fixed.insert(key(p, i));
                     }
                 }
                 last = i.or(last);
-                let next = self.edges.keys().filter(|(u, v)| u < v).filter_map(|&(u, v)| {
-                    let (c, d) = (self.vertices[u], self.vertices[v]);
-                    crosses(at, b, c, d).then(|| {
-                        let t = orient(c, d, at) / (orient(c, d, at) - orient(c, d, b));
-                        (t, Vector3::new(at.x + (b.x - at.x) * t, at.y + (b.y - at.y) * t, 0.0))
-                    })
-                })
-                // A positive t may still round back to the current plan position.
-                .filter(|(_, p)| p.x != at.x || p.y != at.y)
-                .min_by(|x, y| x.0.total_cmp(&y.0));
-                match next {
-                    Some((_, p)) => at = p,
-                    None if !same_plan(at, b) && (k + 1 < n || !closed) => at = b,
-                    None => break,
-                }
             }
         }
     }
@@ -472,13 +480,15 @@ impl Mesh {
                         supplement(&retained, lines.maximum_distance, spatial)
                     };
                     for (point, supplied) in stations {
-                        if supplied {
-                            // A supplementing point on a vertex leaves it as it is.
-                            ids.extend(self.vertex_at(point).or_else(|| self.insert(point, false)));
+                        if supplied || self.vertex_at(point).is_none() {
+                            // A supplementing point on a vertex leaves it as it
+                            // is; a station near a kept vertex is dropped for it.
+                            ids.extend(self.vertex_near(point).or_else(|| self.insert(point, false)));
                         } else {
                             ids.extend(self.insert(point, false));
                         }
                     }
+                    ids.dedup();
                 }
             }
             for w in ids.windows(2) {
@@ -1141,6 +1151,31 @@ mod tests {
             let edge = |a: usize, b: usize| tin.triangles.iter().zip(&hidden).any(|(t, h)| !h && t.contains(&a) && t.contains(&b));
             let (s, m, e) = (at(-4.0, 0.2), at(0.0, 0.0), at(4.0, 0.2));
             assert_eq!((edge(at(-0.2, off), at(0.3, off)), edge(s, m) && edge(m, e)), (!split, split), "{off} {reversed}");
+        }
+    }
+
+    /// acadrust#1095: Civil 3D 2027 drops a breakline station less than
+    /// 0.0001 (plan) from a station it kept, measuring from the kept one,
+    /// across the lines of one definition too, at any offset.
+    #[test]
+    fn a_station_next_to_a_kept_one_is_dropped() {
+        let def = |operation| TinDefinition { operation, id: [0; 16], texts: Vec::new(), sources: Vec::new() };
+        for (ox, oy) in [(0.0, 0.0), (500000.0, 1500000.0)] {
+            let v = |x: f64, y: f64, z: f64| Vector3::new(ox + x, oy + y, z);
+            let support = vec![v(-200.0, -100.0, 0.0), v(200.0, -100.0, 0.0), v(200.0, 100.0, 2.0), v(-200.0, 100.0, 2.0)];
+            // (lines, stations kept, stations dropped)
+            let cases: [(Vec<Vec<Vector3>>, Vec<(f64, f64)>, Vec<(f64, f64)>); 3] = [
+                (vec![vec![v(-150.0, -50.0, 0.0), v(0.0, 0.0, 1.0), v(6e-5, 0.0, 1.0), v(1.2e-4, 0.0, 1.0), v(150.0, 50.0, 0.0)]], vec![(0.0, 0.0), (1.2e-4, 0.0)], vec![(6e-5, 0.0)]),
+                (vec![vec![v(-150.0, -50.0, 0.0), v(0.0, 0.0, 1.0), v(1.05e-4, 0.0, 1.0), v(150.0, 50.0, 0.0)]], vec![(0.0, 0.0), (1.05e-4, 0.0)], vec![]),
+                (vec![vec![v(-150.0, -60.0, 0.0), v(0.0, 10.0, 1.0), v(150.0, -60.0, 0.0)], vec![v(-150.0, 80.0, 0.0), v(5e-5, 10.0, 1.0), v(150.0, 80.0, 0.0)]], vec![(0.0, 10.0)], vec![(5e-5, 10.0)]),
+            ];
+            for (polylines, kept, dropped) in cases {
+                let lines = TinLines { objects: 0, polylines, mid_ordinate: 0.1, maximum_distance: 0.0, weeding_distance: 0.0, weeding_angle: 0.0 };
+                let (tin, _) = build(&[def(TinOperation::AddPoints(support.clone())), def(TinOperation::Breaklines(TinBreaklineType::Standard, lines))]).unwrap();
+                let has = |(x, y): (f64, f64)| tin.vertices.iter().any(|p| p.x == ox + x && p.y == oy + y);
+                assert!(kept.iter().all(|p| has(*p)), "kept {kept:?} at {ox}");
+                assert!(!dropped.iter().any(|p| has(*p)), "dropped {dropped:?} at {ox}");
+            }
         }
     }
 

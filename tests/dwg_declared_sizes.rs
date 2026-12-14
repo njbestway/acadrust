@@ -171,14 +171,13 @@ fn inflate_section(bytes: &[u8], section: &str, data_size: u64) -> Vec<u8> {
 /// capacities. AC1032 files in the wild use this form for the objects section. `None` when
 /// the edited map no longer compresses into the old map's room.
 fn overshoot_section(bytes: &[u8], section: &str, extra: u64) -> Option<Vec<u8>> {
-    try_rewrite_section_map(bytes, |name, descriptor| {
+    try_rewrite_section_map(bytes, |name, mut descriptor| {
         if name != section {
             return descriptor;
         }
         let page_count = i32_at(&descriptor, 8).max(0) as u64;
         let page_size = i32_at(&descriptor, 12).max(0) as u64;
         let capacity = page_count.saturating_mul(page_size);
-        let mut descriptor = descriptor;
         descriptor[..8].copy_from_slice(&capacity.saturating_add(extra).to_le_bytes());
         descriptor
     })
@@ -360,7 +359,8 @@ fn ac21_header_min_compr_len_does_not_overflow() {
     for (i, byte) in decoded.into_iter().enumerate() {
         bad_bytes[rs_index(i)] = byte;
     }
-    let _ = DwgReader::from_stream(Cursor::new(bad_bytes)).read();
+    #[expect(clippy::let_underscore_must_use, reason = "only an overflow fails this test")]
+    let _: Result<_, _> = DwgReader::from_stream(Cursor::new(bad_bytes)).read();
 }
 
 #[test]

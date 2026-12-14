@@ -27,7 +27,8 @@ thread_local! {
 static TRIPPED: AtomicBool = AtomicBool::new(false);
 
 fn grow(by: usize, block: usize) {
-    let _ = ON.try_with(|on| {
+    #[expect(clippy::let_underscore_must_use, reason = "allocations made while the thread's locals are torn down are not counted")]
+    let _: Result<(), std::thread::AccessError> = ON.try_with(|on| {
         if !on.get() {
             return;
         }
@@ -45,7 +46,8 @@ fn grow(by: usize, block: usize) {
 }
 
 fn shrink(by: usize) {
-    let _ = ON.try_with(|on| {
+    #[expect(clippy::let_underscore_must_use, reason = "allocations made while the thread's locals are torn down are not counted")]
+    let _: Result<(), std::thread::AccessError> = ON.try_with(|on| {
         if on.get() {
             CUR.with(|c| c.set(c.get().saturating_sub(by)));
         }
@@ -53,25 +55,25 @@ fn shrink(by: usize) {
 }
 
 unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        grow(l.size(), l.size());
-        System.alloc(l)
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        grow(layout.size(), layout.size());
+        System.alloc(layout)
     }
-    unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
-        grow(l.size(), l.size());
-        System.alloc_zeroed(l)
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        grow(layout.size(), layout.size());
+        System.alloc_zeroed(layout)
     }
-    unsafe fn realloc(&self, p: *mut u8, l: Layout, new: usize) -> *mut u8 {
-        if new > l.size() {
-            grow(new - l.size(), new);
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        if new_size > layout.size() {
+            grow(new_size - layout.size(), new_size);
         } else {
-            shrink(l.size() - new);
+            shrink(layout.size() - new_size);
         }
-        System.realloc(p, l, new)
+        System.realloc(ptr, layout, new_size)
     }
-    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        shrink(l.size());
-        System.dealloc(p, l)
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        shrink(layout.size());
+        System.dealloc(ptr, layout)
     }
 }
 
@@ -92,7 +94,7 @@ fn bounded<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<
         ON.with(|on| on.set(true));
         let out = f();
         ON.with(|on| on.set(false));
-        let _ = tx.send(out);
+        tx.send(out).unwrap();
     });
     let start = Instant::now();
     loop {

@@ -132,7 +132,7 @@ fn range(left: f64, right: f64) -> (f64, f64) {
 /// The origin is the point of offset 0 at the view's lowest elevation.
 /// Written with the samples' origins, lines and sections the record
 /// equals theirs bit for bit.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one argument per field of the record it writes")]
 fn write_view(doc: &mut CadDocument, common: EntityCommon, name: &str, origin: Vector2, (lo, hi): (f64, f64), style: u64, line: u64, sections: &[u64], group: i32) -> Result<Handle, DxfError> {
     let mut refs = vec![soft_pointer(0), Ref(DwgReferenceType::HardOwnership, 0), hard_pointer(style), hard_pointer(line)];
     for s in sections {
@@ -351,15 +351,15 @@ mod tests {
         let p = |x: f64, y: f64| crate::types::Vector3::new(x, y, 10.0);
         let surface = crate::classes::civil::add_tin_surface(&mut doc, "S1", &[p(-10.0, -40.0), p(110.0, -40.0), p(110.0, 40.0)], None).unwrap();
         crate::classes::civil::add_sections(&mut doc, g, surface).unwrap();
-        assert!(add_section_view(&mut doc, a, "", v(200.0, 0.0), None).is_err());
-        assert!(add_section_view(&mut doc, g, "SV1", v(200.0, 0.0), None).is_err());
+        add_section_view(&mut doc, a, "", v(200.0, 0.0), None).unwrap_err();
+        add_section_view(&mut doc, g, "SV1", v(200.0, 0.0), None).unwrap_err();
         let first = add_section_view(&mut doc, a, "SV1", v(200.0, 0.0), None).unwrap();
         let second = add_section_view(&mut doc, a, "SV1b", v(200.0, 100.0), None).unwrap();
         let third = add_section_view(&mut doc, b, "SV2", v(300.0, 0.0), None).unwrap();
         let path = std::env::temp_dir().join(format!("civil-section-views-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let frame = |h: Handle| arch(&back, h).unwrap().section_view_frame().unwrap();
         assert_eq!(frame(first), SectionViewFrame { origin: v(200.0, 0.0), offset_min: -30.0, offset_max: 60.0, elevation_min: -20.0, elevation_max: 20.0, vertical_scale: 1.0 });
         assert_eq!(frame(second).origin, v(200.0, 100.0));
@@ -390,7 +390,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("civil-section-view-groups-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         // WG01: two views a row, 92 apart, rows 42.5 apart.
         let origins: Vec<Vector2> = first.iter().map(|h| arch(&back, *h).unwrap().section_view_frame().unwrap().origin).collect();
         assert_eq!(origins, vec![v(250.5, 0.5), v(342.5, 0.5), v(250.5, 43.0)]);
@@ -425,7 +425,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("civil-section-views-several-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let refs: Vec<u64> = arch(&back, view).unwrap().typed_handles().iter().map(|r| r.0).collect();
         // The view lists the line's sections in the line's order.
         let at = |h: Handle| refs.iter().position(|r| *r == h.value()).expect("section listed");

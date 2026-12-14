@@ -254,18 +254,18 @@ pub(super) fn default_style(doc: &CadDocument) -> Option<u64> {
 
 /// First text id given to a written companion (kept apart from the other
 /// writers' ids).
-const FIRST_COMPANION_TAG: u32 = 0x8003_0001;
+pub(super) const FIRST_COMPANION_TAG: u32 = 0x8003_0001;
 
 /// The default feature style of the siteless alignments.
-fn companion_node(doc: &CadDocument) -> Option<Handle> {
+pub(super) fn companion_node(doc: &CadDocument) -> Option<Handle> {
     let node = read_node(doc, root_node(doc, KEY_SITELESS)?)?;
     node.children.iter().find(|c| c.0 == KEY_DEFAULT_FEATURE).map(|c| Handle::new(c.1))
 }
 
 /// A 32-digit hexadecimal name, unique per call.
-fn new_name(seed: u64) -> String {
+pub(super) fn new_name(seed: u64) -> String {
     use std::hash::{BuildHasher, Hasher};
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let half = |salt: u64| {
         let mut h = std::collections::hash_map::RandomState::new().build_hasher();
         h.write_u128(now);
@@ -608,7 +608,7 @@ pub(super) struct OffsetRecord {
 /// the samples' bit for bit apart from the geometry stamp; written for
 /// AO14's and AO21's offset alignments it equals theirs apart from the
 /// stamp and the identifiers.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one argument per field of the record it writes")]
 pub(super) fn write_alignment(doc: &mut CadDocument, common: EntityCommon, name: &str, elements: &[AlignmentElement], style: u64, feature: u64, edge: i32, keys: Option<&str>, profiles: &[u64], anchors: &[AlignmentAnchor], views: &[u64], groups: &[u64], offset: Option<&OffsetRecord>) -> Result<Handle, DxfError> {
     write_alignment_of(doc, common, name, elements, style, feature, edge, keys, profiles, anchors, views, groups, offset, AlignmentKind::Centerline, &Timing::default())
 }
@@ -638,7 +638,7 @@ pub(super) type Equation = (f64, [u8; 16], f64, f64, bool);
 /// radius; the point half a unit from where the roads meet into the
 /// corner between the arms it joins; and the stations on each road where
 /// the two lines meet (CR01 to CR05, CR07 to CR10).
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "public API: grouping the arguments into a struct would break callers")]
 pub fn add_curb_return(doc: &mut CadDocument, name: &str, incoming: Handle, offset_in: f64, outgoing: Handle, offset_out: f64, forward: bool, radius: f64, overlaps: (f64, f64), layer: Option<&str>) -> Result<Handle, DxfError> {
     add_curb_return_with(doc, name, incoming, offset_in, outgoing, offset_out, forward, CurbReturnCurve::Arc(radius), overlaps, layer)
 }
@@ -771,7 +771,7 @@ fn lead_arcs(doc: &CadDocument, alignment: Handle) -> Vec<LeadArc> {
 /// one element; the spiral-curve-spiral is a spiral in, a fixed arc and a
 /// spiral out between the lines (ids 4 to 6, the lines keeping 1 and 3)
 /// and keeps its parameters in a text of the record's second key.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "public API: grouping the arguments into a struct would break callers")]
 pub fn add_curb_return_with(doc: &mut CadDocument, name: &str, incoming: Handle, offset_in: f64, outgoing: Handle, offset_out: f64, forward: bool, curve: CurbReturnCurve, overlaps: (f64, f64), layer: Option<&str>) -> Result<Handle, DxfError> {
     let solved = solve_curb_return(doc, name, incoming, offset_in, outgoing, offset_out, forward, curve, overlaps)?;
     write_curb_return(doc, name, solved, None, layer)
@@ -802,7 +802,7 @@ pub struct CurbReturnProfile {
 /// return's start by its identifier. The profile must span the curb
 /// return: it starts at station 0 and ends at the curb return's length;
 /// its curves must fit on its tangents.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "public API: grouping the arguments into a struct would break callers")]
 pub fn add_curb_return_with_profile(doc: &mut CadDocument, name: &str, incoming: Handle, offset_in: f64, outgoing: Handle, offset_out: f64, forward: bool, curve: CurbReturnCurve, overlaps: (f64, f64), profile: &CurbReturnProfile, layer: Option<&str>) -> Result<Handle, DxfError> {
     if profile.name.is_empty() {
         return Err(invalid("a curb return profile needs a name"));
@@ -829,7 +829,7 @@ pub fn add_curb_return_with_profile(doc: &mut CadDocument, name: &str, incoming:
 /// Solves a curb return between two roads (see [`add_curb_return`]): the
 /// offset lines' meeting, the curve group's shape, the connection
 /// block's values, the elements and the companion path.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "the shared body of several public functions, which pass their arguments through")]
 fn solve_curb_return(doc: &CadDocument, name: &str, incoming: Handle, offset_in: f64, outgoing: Handle, offset_out: f64, forward: bool, curve: CurbReturnCurve, overlaps: (f64, f64)) -> Result<SolvedCurbReturn, DxfError> {
     let positive = |v: f64| v.is_finite() && v > 0.0;
     let curve_ok = match curve {
@@ -1347,7 +1347,7 @@ fn write_intersection_connected(w: &mut DwgMergedWriter, c: &Connected, x: &Inte
 /// each road. Offsets and overlaps in the block are 0 (the lines are the
 /// offset alignments themselves); its region lists name the roads'
 /// stations.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one argument per field of the record it writes")]
 pub(super) fn add_intersection_curb_return(
     doc: &mut CadDocument,
     handle: Handle,
@@ -1449,7 +1449,8 @@ pub(super) fn add_intersection_curb_return(
 /// The site `alignment` lies on (the owner of its container), `None` for
 /// a siteless one.
 fn on_site(doc: &CadDocument, alignment: Handle) -> Option<Handle> {
-    super::site::site_container_of(doc, alignment).and_then(|c| object(doc, c).map(|o| o.owner))
+    let c = super::site::site_container_of(doc, alignment)?;
+    object(doc, c).map(|o| o.owner)
 }
 
 /// The class key of the superelevation type (2 superelevation).
@@ -1693,7 +1694,7 @@ fn superelevation_refs(curves: &[SuperelevationCurveData], alignment: u64) -> Ve
 
 /// [`write_alignment`] of type `kind` (offset alignments take `offset`)
 /// with `timing`.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one argument per field of the record it writes")]
 pub(super) fn write_alignment_of(doc: &mut CadDocument, common: EntityCommon, name: &str, elements: &[AlignmentElement], style: u64, feature: u64, edge: i32, keys: Option<&str>, profiles: &[u64], anchors: &[AlignmentAnchor], views: &[u64], groups: &[u64], offset: Option<&OffsetRecord>, kind: AlignmentKind, timing: &Timing) -> Result<Handle, DxfError> {
     if !(1..256).contains(&edge) {
         return Err(invalid("the alignment's edge id is out of range"));
@@ -2128,7 +2129,7 @@ fn piece_length((kind, k, points): &Piece) -> f64 {
 /// lines and arcs one piece, spiral-curve-spirals three (spirals of their
 /// stored lengths), with each element's first and last point. `None`
 /// for other elements.
-#[allow(clippy::type_complexity)]
+#[expect(clippy::type_complexity, reason = "a tuple of results that its callers destructure at once")]
 pub(super) fn element_pieces(elements: &[AlignmentElement]) -> Option<Vec<(bool, Vec<(u8, f64, f64)>, [Vector2; 2])>> {
     let mut out = Vec::new();
     for (e, _, pieces) in spans(elements)? {
@@ -2225,7 +2226,7 @@ fn spans(elements: &[AlignmentElement]) -> Option<Vec<(&AlignmentElement, f64, V
 /// `elements` (start station `start`): station, curve element, kind code,
 /// ending and cross slopes, in station order; and the alignment's end
 /// station.
-#[allow(clippy::type_complexity)]
+#[expect(clippy::type_complexity, reason = "a tuple of results that its callers destructure at once")]
 pub(super) fn superelevation_stations(elements: &[AlignmentElement], start: f64, curves: &[SuperelevationCurveData]) -> Option<(Vec<(f64, i16, i32, bool, [f64; 8])>, f64)> {
     let spans = spans(elements)?;
     let mut out = Vec::new();
@@ -2329,6 +2330,240 @@ pub(super) fn anchor_at(elements: &[AlignmentElement], start: f64, kind: i32, id
         element_end: last,
         point: station_point(&spans, start, station)?.0,
     })
+}
+
+/// Replaces the elements of `alignment` (an alignment this crate writes
+/// again) with the fixed lines through `vertices` and the curve
+/// `curves[j]` at inner vertex `j + 1`, as [`add_alignment_with_curves`]
+/// lays them out, keeping its handle, name, layer, type, style, class
+/// keys, profiles, profile views and sample line groups. Its companion
+/// feature style takes the new path in place (same handle, tag and name).
+///
+/// Every station anchor stays at its station and moves onto the new
+/// element there: a profile's start, a station equation's and a design
+/// speed's anchors keep their identifiers, so what ties to them stands.
+/// An anchor past the new end refuses the rewrite.
+///
+/// Refused: an offset alignment, an alignment with superelevation curves
+/// (their critical stations are laid on the elements), an alignment
+/// another alignment follows (an offset alignment or a curb return, whose
+/// own elements would have to move with it), a best-fit group (its
+/// regression record cannot be rebuilt from vertices), and a record this
+/// crate cannot write again bit for bit. Objects that sample the
+/// alignment (a surface profile's samples, a profile view's grid, a
+/// corridor's frequency stations) keep what they hold until the
+/// application rebuilds them.
+pub fn set_alignment_elements(doc: &mut CadDocument, alignment: Handle, vertices: &[Vector2], curves: &[VertexCurve]) -> Result<(), DxfError> {
+    if vertices.len() < 2 || vertices.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) || vertices.windows(2).any(|w| w[0] == w[1]) {
+        return Err(invalid("an alignment needs two or more distinct finite vertices"));
+    }
+    if curves.len() + 2 != vertices.len() {
+        return Err(invalid("an alignment needs one curve per inner vertex"));
+    }
+    if curves.iter().any(|c| matches!(c, VertexCurve::BestFitArcTo { .. })) {
+        return Err(invalid("a best-fit arc needs its regression record, which a rewrite cannot rebuild"));
+    }
+    let elements = elements(vertices, curves);
+    if elements.iter().any(|e| !(1..=255).contains(&e.id)) {
+        return Err(invalid("the alignment's element ids must stay in 1..=255 (the application's stored record); a longer chain is a record the application erases"));
+    }
+    let path = solve(vertices, curves, &elements).ok_or_else(|| invalid("a curve has no turn or is not positive, or the curves do not fit on the lines"))?;
+    let (w, profiles) = rewritable(doc, alignment, |h| super::profile::identifier(doc, h)).ok_or_else(|| invalid("the alignment is not one this crate writes"))?;
+    if w.offset.is_some() {
+        return Err(invalid("an offset alignment follows its parent; it is not rewritten from vertices"));
+    }
+    if !w.timing.superelevation.is_empty() {
+        return Err(invalid("an alignment with superelevation curves is not rewritten (their stations are laid on its elements)"));
+    }
+    let followed = doc.entities().any(|e| match e {
+        crate::entities::EntityType::Extended(x) if x.common.handle != alignment => {
+            matches!(&x.data, crate::entities::ExtendedEntityData::Arch(a) if a.dxf_name == "AECC_ALIGNMENT" && a.typed_handles().iter().any(|r| r.0 == alignment.value()))
+        }
+        _ => false,
+    });
+    if followed {
+        return Err(invalid("another alignment (an offset alignment or a curb return) follows this one"));
+    }
+    let anchors = w
+        .anchors
+        .iter()
+        .map(|a| anchor_at(&elements, 0.0, a.kind, a.id, a.station).ok_or_else(|| invalid("a station tied to the alignment (a profile's start, a station equation, a design speed) is past its new end")))
+        .collect::<Result<Vec<_>, _>>()?;
+    // The companion feature style: its node and its entry there.
+    let companion = Handle::new(w.feature);
+    let node = object(doc, companion).filter(|o| o.dxf_name == "AECC_FEATURE_STYLE").map(|o| o.owner).ok_or_else(|| invalid("the alignment's feature style cannot be read"))?;
+    let entry = read_node(doc, node).and_then(|n| {
+        let text = |k: i32| k as u32 & 0x8000_0000 != 0;
+        let mut names = n.names.iter();
+        let mut found = None;
+        for c in &n.children {
+            let name = if text(c.0) { names.next().cloned() } else { None };
+            if c.1 == w.feature {
+                found = name.map(|name| (c.0 as u32, name));
+            }
+        }
+        found
+    });
+    let (tag, label) = entry.ok_or_else(|| invalid("the alignment's feature style is not in its node"))?;
+    let original_companion = doc.objects.get(&companion).cloned().ok_or_else(|| invalid("the alignment's feature style cannot be read"))?;
+    let handles: Vec<u64> = profiles.iter().map(|p| p.handle).collect();
+    let original = checked_original(doc, alignment, &w, &handles)?;
+    let restore = |doc: &mut CadDocument| {
+        if let Some(slot) = doc.get_entity_mut(alignment) {
+            *slot = original.clone();
+        }
+        doc.objects.insert(companion, original_companion.clone());
+    };
+    let written = write_alignment_of(doc, w.common.clone(), &w.name, &elements, w.style, w.feature, w.edge, Some(&w.keys), &handles, &anchors, &w.views, &w.groups, None, w.kind, &w.timing)
+        .and_then(|_| write_companion(doc, companion, node, tag, alignment, &path, &label, false));
+    if let Err(e) = written {
+        restore(doc);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Writes `alignment` again from `w` with the profiles `profiles` and
+/// checks that this gives its record back bit for bit (nothing this crate
+/// does not write is lost); returns the record as it was, to restore it
+/// if a later step fails. A record that does not come back is restored
+/// and refused.
+fn checked_original(doc: &mut CadDocument, alignment: Handle, w: &Written, profiles: &[u64]) -> Result<crate::entities::EntityType, DxfError> {
+    let bits_of = |doc: &CadDocument| -> Option<Vec<u8>> {
+        match doc.get_entity(alignment)? {
+            crate::entities::EntityType::Extended(x) => match &x.data {
+                crate::entities::ExtendedEntityData::Arch(a) => {
+                    let (data, start, end) = a.main_stream()?;
+                    Some((start..end).map(|i| data[i / 8] >> (7 - i % 8) & 1).collect())
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    };
+    let original = doc.get_entity(alignment).cloned().ok_or_else(|| invalid("alignment not found"))?;
+    let old = bits_of(doc);
+    let same = write_alignment_of(doc, w.common.clone(), &w.name, &w.elements, w.style, w.feature, w.edge, Some(&w.keys), profiles, &w.anchors, &w.views, &w.groups, w.offset.as_ref(), w.kind, &w.timing).is_ok() && bits_of(doc) == old;
+    if !same {
+        if let Some(slot) = doc.get_entity_mut(alignment) {
+            *slot = original;
+        }
+        return Err(invalid("the alignment holds data this crate does not write"));
+    }
+    Ok(original)
+}
+
+/// The records other than `except` that refer to `record` (by any
+/// reference), and the companion feature styles that refer to it (they
+/// go with it).
+fn referrers(doc: &CadDocument, record: Handle, except: &[Handle]) -> (Vec<Handle>, Vec<Handle>) {
+    let mut others = Vec::new();
+    let mut companions = Vec::new();
+    for e in doc.entities() {
+        if let crate::entities::EntityType::Extended(x) = e {
+            if let crate::entities::ExtendedEntityData::Arch(a) = &x.data {
+                if x.common.handle != record && !except.contains(&x.common.handle) && a.typed_handles().iter().any(|r| r.0 == record.value()) {
+                    others.push(x.common.handle);
+                }
+            }
+        }
+    }
+    // In handle order (not the map's), so the lists do not depend on it.
+    let mut handles: Vec<Handle> = doc.objects.keys().copied().collect();
+    handles.sort();
+    for h in &handles {
+        if let Some(crate::objects::ObjectType::Arch(a)) = doc.objects.get(h) {
+            if *h == record || except.contains(h) || a.owner == record || !a.typed_handles().iter().any(|r| r.0 == record.value()) {
+                continue;
+            }
+            if a.dxf_name == "AECC_FEATURE_STYLE" && a.typed_handles().first().map(|r| r.0) == Some(record.value()) {
+                companions.push(*h);
+            } else {
+                others.push(*h);
+            }
+        }
+    }
+    (others, companions)
+}
+
+/// Takes `record` away with the objects it owns and its companion feature
+/// styles (out of their nodes).
+fn drop_record(doc: &mut CadDocument, record: Handle, companions: &[Handle]) -> Result<(), DxfError> {
+    for c in companions {
+        let node = object(doc, *c).map(|o| o.owner);
+        if let Some(node) = node.filter(|n| read_node(doc, *n).is_some_and(|t| t.children.iter().any(|x| x.1 == c.value()))) {
+            remove_node_child(doc, node, *c)?;
+        }
+        doc.objects.remove(c);
+    }
+    let mut owned: Vec<Handle> = doc.objects.iter().filter_map(|(h, o)| matches!(o, crate::objects::ObjectType::Arch(a) if a.owner == record).then_some(*h)).collect();
+    owned.sort();
+    for h in owned {
+        doc.objects.remove(&h);
+    }
+    doc.remove_entity(record);
+    Ok(())
+}
+
+/// Removes the profile `profile` of an alignment this crate writes: the
+/// alignment is written again without it in its profile list and without
+/// its station anchor, and the profile's record, the helper records it
+/// owns and its companion feature style (an offset profile's) go.
+///
+/// Refused while anything else refers to the profile: a profile view
+/// drawing it, its labels, an offset or static profile made from it, a
+/// corridor or a curb return. Remove those first.
+pub fn remove_profile(doc: &mut CadDocument, profile: Handle) -> Result<(), DxfError> {
+    let alignment = match doc.get_entity(profile) {
+        Some(crate::entities::EntityType::Extended(x)) => match &x.data {
+            crate::entities::ExtendedEntityData::Arch(a) if a.dxf_name == "AECC_PROFILE" => a.typed_handles().get(12).map(|r| Handle::new(r.0)),
+            _ => None,
+        },
+        _ => None,
+    }
+    .ok_or_else(|| invalid("profile not found"))?;
+    let (others, companions) = referrers(doc, profile, &[alignment]);
+    if !others.is_empty() {
+        return Err(invalid("other records refer to the profile (a profile view, labels, a profile made from it, a corridor); remove them first"));
+    }
+    let (w, before) = rewritable(doc, alignment, |h| super::profile::identifier(doc, h)).ok_or_else(|| invalid("the profile's alignment is not one this crate writes"))?;
+    let gone = before.iter().find(|p| p.handle == profile.value()).ok_or_else(|| invalid("the alignment does not list the profile"))?.id;
+    let handles: Vec<u64> = before.iter().map(|p| p.handle).filter(|h| *h != profile.value()).collect();
+    let all: Vec<u64> = before.iter().map(|p| p.handle).collect();
+    let original = checked_original(doc, alignment, &w, &all)?;
+    // A surface profile has no identifier (a zero one): it has no anchor.
+    let anchors: Vec<AlignmentAnchor> = w.anchors.iter().filter(|a| gone == [0; 16] || a.id != gone).cloned().collect();
+    let written = write_alignment_of(doc, w.common.clone(), &w.name, &w.elements, w.style, w.feature, w.edge, Some(&w.keys), &handles, &anchors, &w.views, &w.groups, w.offset.as_ref(), w.kind, &w.timing);
+    if let Err(e) = written {
+        if let Some(slot) = doc.get_entity_mut(alignment) {
+            *slot = original;
+        }
+        return Err(e);
+    }
+    drop_record(doc, profile, &companions)
+}
+
+/// Removes the alignment `alignment` (one this crate writes): its record,
+/// the objects it owns and its companion feature style, out of its node.
+///
+/// Refused for an offset alignment (its parent keeps station anchors for
+/// it), and while it has profiles, profile views or sample line groups, or
+/// anything else refers to it (an offset alignment or curb return
+/// following it, a corridor, an intersection, labels). Remove those
+/// first ([`remove_profile`] for its profiles).
+pub fn remove_alignment(doc: &mut CadDocument, alignment: Handle) -> Result<(), DxfError> {
+    let (w, profiles) = rewritable(doc, alignment, |h| super::profile::identifier(doc, h)).ok_or_else(|| invalid("the alignment is not one this crate writes"))?;
+    if !profiles.is_empty() || !w.views.is_empty() || !w.groups.is_empty() {
+        return Err(invalid("the alignment has profiles, profile views or sample line groups; remove them first"));
+    }
+    if w.offset.is_some() {
+        return Err(invalid("an offset alignment is not removed (its parent keeps anchors for it)"));
+    }
+    let (others, companions) = referrers(doc, alignment, &[]);
+    if !others.is_empty() {
+        return Err(invalid("other records refer to the alignment (an offset alignment, a curb return, a corridor, labels); remove them first"));
+    }
+    drop_record(doc, alignment, &companions)
 }
 
 /// Adds an alignment through `vertices` (fixed lines, no curves) on
@@ -2526,7 +2761,7 @@ pub fn add_offset_alignment_with_widenings(doc: &mut CadDocument, parent: Handle
 /// with its own design speed `speed`, kept by an associative action (an intersection's
 /// offset alignments; the caller adds the action).
 /// It takes `style` (else the drawing's default alignment style).
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one argument per field of the record it writes")]
 pub(super) fn add_kept_offset_alignment(doc: &mut CadDocument, parent: Handle, name: &str, offset: f64, range: Option<(f64, f64)>, speed: f64, style: Option<u64>, layer: Option<&str>) -> Result<Handle, DxfError> {
     write_offset_alignment(doc, parent, name, offset, range, &[], layer, (speed, true), style)
 }
@@ -2541,7 +2776,7 @@ fn push_slot(stretches: &mut Vec<Stretch>, s: &mut [usize; 4], at: usize, stretc
 /// [`add_offset_alignment_with_widenings`]; `kept` is the own design speed
 /// and whether an action keeps it, `style` the alignment style (else the
 /// drawing's default).
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one argument per field of the record it writes")]
 fn write_offset_alignment(doc: &mut CadDocument, parent: Handle, name: &str, offset: f64, range: Option<(f64, f64)>, widenings: &[Widening], layer: Option<&str>, kept: (f64, bool), style: Option<u64>) -> Result<Handle, DxfError> {
     if name.is_empty() {
         return Err(invalid("an offset alignment needs a name"));
@@ -2811,14 +3046,13 @@ fn write_offset_alignment(doc: &mut CadDocument, parent: Handle, name: &str, off
     let (mut first_start, mut first_end) = starts_of(&pieces[0].2);
     let mut remaining = pieces[0].4;
     if clipped {
-        if let Some((e, from, ps)) = spans.iter().find(|(e, ..)| Some(i32::from(e.id)) == pieces[0].1) {
+        if let Some((e, _, ps)) = spans.iter().find(|(e, ..)| Some(i32::from(e.id)) == pieces[0].1) {
             let piece = &ps[0];
             let length = piece_length(piece);
             let at = |s: f64| {
                 let (p, u) = piece_point(piece, s);
                 p + right(u) * offset
             };
-            let _ = from;
             (first_start, first_end) = (at(0.0), at(length));
             remaining = match e.kind {
                 AlignmentElementKind::FreeArc { .. } => (1.0 / piece.1.abs() + if piece.1 > 0.0 { offset } else { -offset }) * (length * piece.1).abs(),
@@ -3250,7 +3484,7 @@ pub(super) fn rewrite_with(doc: &mut CadDocument, alignment: Handle, w: Written,
 }
 
 /// [`rewrite_with`], adding the anchors `extra`.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one argument per field of the record it writes")]
 fn rewrite_adding(doc: &mut CadDocument, alignment: Handle, w: Written, before: &[ProfileRef], profiles: &[ProfileRef], views: Option<&[u64]>, groups: &[u64], extra: &[AlignmentAnchor], extra_timing: &Timing) -> Result<(), DxfError> {
     let mut timing = w.timing.clone();
     timing.equations.extend_from_slice(&extra_timing.equations);
@@ -3344,13 +3578,13 @@ mod tests {
     fn alignments_round_trip() {
         let mut doc = drawing();
         let v = [Vector2::new(0.0, 0.0), Vector2::new(100.0, 0.0), Vector2::new(200.0, 50.0)];
-        assert!(add_alignment(&mut doc, "AL1", &v[..1], None).is_err());
+        add_alignment(&mut doc, "AL1", &v[..1], None).unwrap_err();
         let first = add_alignment(&mut doc, "AL1", &v, None).unwrap();
         let second = add_alignment(&mut doc, "AL2", &v[1..], None).unwrap();
         let path = std::env::temp_dir().join(format!("civil-alignment-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let read = |h: Handle| match back.get_entity(h) {
             Some(crate::entities::EntityType::Extended(x)) => match &x.data {
                 crate::entities::ExtendedEntityData::Arch(a) => (a.alignment_name(), a.alignment_start_station(), a.alignment_polylines()),
@@ -3373,7 +3607,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("civil-alignment-new-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         for key in [31, 5, 45, KEY_SITELESS] {
             assert!(root_node(&back, key).is_some(), "root key {key}");
         }
@@ -3396,16 +3630,16 @@ mod tests {
         let v = [Vector2::new(0.0, 0.0), Vector2::new(100.0, 0.0), Vector2::new(200.0, -50.0), Vector2::new(300.0, -50.0), Vector2::new(350.0, 50.0)];
         let (arc, none) = (VertexCurve::Arc, VertexCurve::None);
         let scs = VertexCurve::SpiralCurveSpiral { spiral_in: 20.0, radius: 50.0, spiral_out: 20.0 };
-        assert!(add_alignment_with_curves(&mut doc, "X", &v, &[arc(50.0)], None).is_err());
-        assert!(add_alignment_with_curves(&mut doc, "X", &v, &[arc(5000.0), none, none], None).is_err());
-        assert!(add_alignment_with_curves(&mut doc, "X", &v, &[arc(-5.0), none, none], None).is_err());
-        assert!(add_alignment_with_curves(&mut doc, "X", &[v[0], v[1], Vector2::new(200.0, 0.0)], &[arc(10.0)], None).is_err());
+        add_alignment_with_curves(&mut doc, "X", &v, &[arc(50.0)], None).unwrap_err();
+        add_alignment_with_curves(&mut doc, "X", &v, &[arc(5000.0), none, none], None).unwrap_err();
+        add_alignment_with_curves(&mut doc, "X", &v, &[arc(-5.0), none, none], None).unwrap_err();
+        add_alignment_with_curves(&mut doc, "X", &[v[0], v[1], Vector2::new(200.0, 0.0)], &[arc(10.0)], None).unwrap_err();
         let h = add_alignment_with_curves(&mut doc, "AL1", &v, &[arc(50.0), none, arc(40.0)], None).unwrap();
         let s = add_alignment_with_curves(&mut doc, "AL2", &v[..3], &[scs], None).unwrap();
         let path = std::env::temp_dir().join(format!("civil-alignment-curves-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let a = match back.get_entity(h) {
             Some(crate::entities::EntityType::Extended(x)) => match &x.data {
                 crate::entities::ExtendedEntityData::Arch(a) => a.clone(),
@@ -3450,14 +3684,14 @@ mod tests {
         let mut doc = drawing();
         let v = [Vector2::new(0.0, 0.0), Vector2::new(100.0, 0.0), Vector2::new(200.0, 50.0)];
         let parent = add_alignment_with_curves(&mut doc, "AL1", &v, &[VertexCurve::Arc(169.4427190999918)], None).unwrap();
-        assert!(add_offset_alignment(&mut doc, parent, "X", 0.0, None, None).is_err());
-        assert!(add_offset_alignment(&mut doc, parent, "X", 10.0, Some((50.0, 400.0)), None).is_err());
-        assert!(add_offset_alignment(&mut doc, parent, "X", -200.0, None, None).is_err());
+        add_offset_alignment(&mut doc, parent, "X", 0.0, None, None).unwrap_err();
+        add_offset_alignment(&mut doc, parent, "X", 10.0, Some((50.0, 400.0)), None).unwrap_err();
+        add_offset_alignment(&mut doc, parent, "X", -200.0, None, None).unwrap_err();
         let off = add_offset_alignment(&mut doc, parent, "OFF1", 10.0, Some((30.0, 150.0)), None).unwrap();
         let path = std::env::temp_dir().join(format!("civil-alignment-offset-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let arch = |h: Handle| match back.get_entity(h) {
             Some(crate::entities::EntityType::Extended(x)) => match &x.data {
                 crate::entities::ExtendedEntityData::Arch(a) => a.clone(),
@@ -3498,13 +3732,13 @@ mod tests {
         let w = |start: f64, end: f64, entry: f64, exit: f64| Widening { start, end, offset: 15.0, entry, exit };
         // A transition may cross the parent's arc, and one of length 0 is a
         // jump; widenings keep the offset's side.
-        assert!(add_offset_alignment_with_widenings(&mut doc, parent, "X0", 10.0, None, &[w(50.0, 90.0, 20.0, 0.0)], None).is_ok());
-        assert!(add_offset_alignment_with_widenings(&mut doc, parent, "X", -10.0, None, &[w(20.0, 50.0, 0.0, 0.0)], None).is_err());
+        add_offset_alignment_with_widenings(&mut doc, parent, "X0", 10.0, None, &[w(50.0, 90.0, 20.0, 0.0)], None).unwrap();
+        add_offset_alignment_with_widenings(&mut doc, parent, "X", -10.0, None, &[w(20.0, 50.0, 0.0, 0.0)], None).unwrap_err();
         let off = add_offset_alignment_with_widenings(&mut doc, parent, "OFF1", 10.0, None, &[w(20.0, 50.0, 10.0, 10.0)], None).unwrap();
         let path = std::env::temp_dir().join(format!("civil-alignment-widening-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let o = match back.get_entity(off) {
             Some(crate::entities::EntityType::Extended(x)) => match &x.data {
                 crate::entities::ExtendedEntityData::Arch(a) => a.clone(),
@@ -3534,13 +3768,13 @@ mod tests {
         use crate::classes::civil::AlignmentType;
         let mut doc = drawing();
         let v = [Vector2::new(0.0, 0.0), Vector2::new(100.0, 0.0)];
-        assert!(add_alignment_of_kind(&mut doc, "X", &v, &[], AlignmentKind::Rail { gauge: 0.0 }, None).is_err());
+        add_alignment_of_kind(&mut doc, "X", &v, &[], AlignmentKind::Rail { gauge: 0.0 }, None).unwrap_err();
         let u = add_alignment_of_kind(&mut doc, "U", &v, &[], AlignmentKind::Utility, None).unwrap();
         let r = add_alignment_of_kind(&mut doc, "R", &v, &[], AlignmentKind::Rail { gauge: 1.435 }, None).unwrap();
         let path = std::env::temp_dir().join(format!("civil-alignment-types-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let read = |h: Handle| match back.get_entity(h) {
             Some(crate::entities::EntityType::Extended(x)) => match &x.data {
                 crate::entities::ExtendedEntityData::Arch(a) => (a.alignment_type(), a.alignment_track_gauge()),
@@ -3568,7 +3802,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("civil-alignment-timing-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let Some(crate::entities::EntityType::Extended(x)) = back.get_entity(a) else { panic!() };
         let crate::entities::ExtendedEntityData::Arch(r) = &x.data else { panic!() };
         assert_eq!(r.alignment_design_speeds(), [DesignSpeed { station: 0.0, speed: 50.0 }, DesignSpeed { station: 60.0, speed: 30.0 }]);
@@ -3580,6 +3814,151 @@ mod tests {
         let mut kinds: Vec<i32> = r.alignment_anchors().unwrap().iter().map(|a| a.kind).collect();
         kinds.sort();
         assert_eq!(kinds, [2, 2, 3, 3, 3]);
+    }
+
+    #[test]
+    fn elements_are_rewritten_in_place() {
+        use crate::classes::civil::create::add_profile;
+        let mut doc = drawing();
+        let v = [Vector2::new(0.0, 0.0), Vector2::new(100.0, 0.0), Vector2::new(200.0, 60.0)];
+        let a = add_alignment_with_curves(&mut doc, "A", &v, &[VertexCurve::Arc(80.0)], None).unwrap();
+        add_design_speeds(&mut doc, a, &[(0.0, 50.0), (60.0, 30.0)]).unwrap();
+        add_station_equations(&mut doc, a, &[(80.0, 1000.0, true)]).unwrap();
+        let p = add_profile(&mut doc, a, "P", &[Vector2::new(0.0, 10.0), Vector2::new(100.0, 12.0), Vector2::new(150.0, 11.0)], &[40.0], None).unwrap();
+        let read = |doc: &CadDocument, h: Handle| match doc.get_entity(h) {
+            Some(crate::entities::EntityType::Extended(x)) => match &x.data {
+                crate::entities::ExtendedEntityData::Arch(r) => r.clone(),
+                _ => panic!(),
+            },
+            _ => panic!(),
+        };
+        let before = read(&doc, a);
+        let companion = before.typed_handles()[1].0;
+        // A longer road with a spiral-curve-spiral and a simple curve.
+        let w = [Vector2::new(0.0, 0.0), Vector2::new(150.0, 0.0), Vector2::new(300.0, 80.0), Vector2::new(420.0, 80.0)];
+        let curves = [VertexCurve::SpiralCurveSpiral { spiral_in: 30.0, radius: 120.0, spiral_out: 30.0 }, VertexCurve::Arc(100.0)];
+        set_alignment_elements(&mut doc, a, &w, &curves).unwrap();
+        let path = std::env::temp_dir().join(format!("civil-alignment-set-{}.dwg", std::process::id()));
+        DwgWriter::write_to_file(&path, &doc).unwrap();
+        let back = DwgReader::from_file(&path).unwrap().read().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let after = read(&back, a);
+        // The record keeps its name, companion and profile; its elements
+        // are the ones a new alignment through them has.
+        let fresh = add_alignment_with_curves(&mut doc, "B", &w, &curves, None).unwrap();
+        assert_eq!(after.alignment_name().as_deref(), Some("A"));
+        assert_eq!(after.alignment_elements(), read(&doc, fresh).alignment_elements());
+        assert_eq!(after.typed_handles()[1].0, companion);
+        assert!(after.typed_handles().iter().any(|r| r.0 == p.value()));
+        // The anchors keep their identifiers, kinds and stations, and lie
+        // on the new geometry.
+        let key = |x: &AlignmentAnchor| (x.id, x.kind, x.station.to_bits());
+        let (old, new) = (before.alignment_anchors().unwrap(), after.alignment_anchors().unwrap());
+        assert_eq!(old.iter().map(key).collect::<Vec<_>>(), new.iter().map(key).collect::<Vec<_>>());
+        let at_80 = new.iter().find(|x| x.station == 80.0).unwrap();
+        assert!((at_80.point.x - 80.0).abs() < 1e-9 && at_80.point.y.abs() < 1e-9);
+        assert_eq!(after.alignment_station_equations(), before.alignment_station_equations());
+        assert_eq!(after.alignment_design_speeds(), before.alignment_design_speeds());
+        // The companion feature style is still its node's child.
+        let node = read_node(&back, companion_node(&back).unwrap()).unwrap();
+        assert_eq!(node.children.iter().filter(|c| c.1 == companion).count(), 1);
+        assert_eq!(object(&back, Handle::new(companion)).unwrap().dxf_name, "AECC_FEATURE_STYLE");
+    }
+
+    #[test]
+    fn element_rewrites_that_cannot_stand_are_refused() {
+        let mut doc = drawing();
+        let v = [Vector2::new(0.0, 0.0), Vector2::new(200.0, 0.0)];
+        let a = add_alignment(&mut doc, "A", &v, None).unwrap();
+        add_station_equations(&mut doc, a, &[(150.0, 1000.0, true)]).unwrap();
+        let bits = |doc: &CadDocument| match doc.get_entity(a) {
+            Some(crate::entities::EntityType::Extended(x)) => match &x.data {
+                crate::entities::ExtendedEntityData::Arch(r) => r.main_stream().map(|(d, s, e)| (d.to_vec(), s, e)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let snapshot = bits(&doc);
+        // Bad input.
+        assert!(set_alignment_elements(&mut doc, a, &v[..1], &[]).is_err());
+        assert!(set_alignment_elements(&mut doc, a, &[v[0], v[0]], &[]).is_err());
+        assert!(set_alignment_elements(&mut doc, a, &v, &[VertexCurve::Arc(10.0)]).is_err());
+        // An equation's station past the new end.
+        assert!(set_alignment_elements(&mut doc, a, &[v[0], Vector2::new(100.0, 0.0)], &[]).is_err());
+        assert_eq!(bits(&doc), snapshot, "a refused rewrite leaves the record");
+        // An alignment an offset alignment follows, and the offset one.
+        let b = add_alignment(&mut doc, "B", &[Vector2::new(0.0, 50.0), Vector2::new(200.0, 50.0)], None).unwrap();
+        let o = add_offset_alignment(&mut doc, b, "B-R", 5.0, None, None).unwrap();
+        assert!(set_alignment_elements(&mut doc, b, &[Vector2::new(0.0, 50.0), Vector2::new(300.0, 50.0)], &[]).is_err());
+        assert!(set_alignment_elements(&mut doc, o, &[Vector2::new(0.0, 45.0), Vector2::new(300.0, 45.0)], &[]).is_err());
+        assert!(set_alignment_elements(&mut doc, Handle::new(0xFF_FFFF), &v, &[]).is_err());
+    }
+
+    #[test]
+    fn profiles_and_alignments_are_removed() {
+        use crate::classes::civil::create::add_profile;
+        let mut doc = drawing();
+        let v = [Vector2::new(0.0, 0.0), Vector2::new(100.0, 0.0), Vector2::new(200.0, 60.0)];
+        let a = add_alignment_with_curves(&mut doc, "A", &v, &[VertexCurve::Arc(80.0)], None).unwrap();
+        let pvis = [Vector2::new(0.0, 10.0), Vector2::new(100.0, 12.0), Vector2::new(150.0, 11.0)];
+        let p1 = add_profile(&mut doc, a, "P1", &pvis, &[40.0], None).unwrap();
+        let p2 = add_profile(&mut doc, a, "P2", &pvis, &[0.0], None).unwrap();
+        let arch = |doc: &CadDocument, h: Handle| match doc.get_entity(h) {
+            Some(crate::entities::EntityType::Extended(x)) => match &x.data {
+                crate::entities::ExtendedEntityData::Arch(r) => Some(r.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let id = |doc: &CadDocument, h: Handle| super::super::profile::identifier(doc, h.value()).unwrap();
+        let (id1, id2) = (id(&doc, p1), id(&doc, p2));
+        let owned = |doc: &CadDocument, h: Handle| doc.objects.values().filter(|o| matches!(o, crate::objects::ObjectType::Arch(a) if a.owner == h)).count();
+        assert_eq!(owned(&doc, p1), 7, "the profile's helper records");
+        // The alignment with profiles is not removed.
+        assert!(remove_alignment(&mut doc, a).is_err());
+        remove_profile(&mut doc, p1).unwrap();
+        let path = std::env::temp_dir().join(format!("civil-alignment-remove-{}.dwg", std::process::id()));
+        DwgWriter::write_to_file(&path, &doc).unwrap();
+        let back = DwgReader::from_file(&path).unwrap().read().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        // The profile, its helpers, its list entry and its anchor are gone;
+        // the other profile stays as it was.
+        assert!(back.get_entity(p1).is_none());
+        assert_eq!(owned(&back, p1), 0);
+        let al = arch(&back, a).unwrap();
+        assert!(al.typed_handles().iter().all(|r| r.0 != p1.value()));
+        assert!(al.typed_handles().iter().any(|r| r.0 == p2.value()));
+        let anchors = al.alignment_anchors().unwrap();
+        assert!(anchors.iter().all(|x| x.id != id1) && anchors.iter().any(|x| x.id == id2));
+        assert_eq!(arch(&back, p2).unwrap().profile_name().as_deref(), Some("P2"));
+        // Profiles can still be added and the alignment written again.
+        let p3 = add_profile(&mut doc, a, "P3", &pvis, &[0.0], None).unwrap();
+        // With no profiles left, the alignment and its companion go.
+        remove_profile(&mut doc, p2).unwrap();
+        remove_profile(&mut doc, p3).unwrap();
+        assert!(remove_profile(&mut doc, p3).is_err(), "already removed");
+        let companion = Handle::new(arch(&doc, a).unwrap().typed_handles()[1].0);
+        remove_alignment(&mut doc, a).unwrap();
+        assert!(doc.get_entity(a).is_none() && object(&doc, companion).is_none());
+        let node = read_node(&doc, companion_node(&doc).unwrap()).unwrap();
+        assert!(node.children.iter().all(|c| c.1 != companion.value()));
+        assert!(remove_alignment(&mut doc, a).is_err());
+        // A drawing still writes and reads after the removals.
+        let path = std::env::temp_dir().join(format!("civil-alignment-removed-{}.dwg", std::process::id()));
+        DwgWriter::write_to_file(&path, &doc).unwrap();
+        DwgReader::from_file(&path).unwrap().read().unwrap();
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn alignments_others_follow_are_not_removed() {
+        let mut doc = drawing();
+        let b = add_alignment(&mut doc, "B", &[Vector2::new(0.0, 50.0), Vector2::new(200.0, 50.0)], None).unwrap();
+        let o = add_offset_alignment(&mut doc, b, "B-R", 5.0, None, None).unwrap();
+        assert!(remove_alignment(&mut doc, b).is_err(), "an offset alignment follows it");
+        assert!(remove_alignment(&mut doc, o).is_err(), "its parent keeps anchors for it");
+        assert!(doc.get_entity(b).is_some() && doc.get_entity(o).is_some());
+        assert!(remove_profile(&mut doc, b).is_err(), "not a profile");
     }
 
     #[test]
@@ -3602,7 +3981,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("civil-superelevation-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let Some(crate::entities::EntityType::Extended(x)) = back.get_entity(a) else { panic!() };
         let crate::entities::ExtendedEntityData::Arch(r) = &x.data else { panic!() };
         let curves = r.alignment_superelevation().unwrap();
@@ -3623,7 +4002,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("civil-manual-stations-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let Some(crate::entities::EntityType::Extended(x)) = back.get_entity(a) else { panic!() };
         let crate::entities::ExtendedEntityData::Arch(r) = &x.data else { panic!() };
         let kinds: Vec<i32> = r.alignment_superelevation().unwrap()[0].stations.iter().map(|s| s.kind).collect();
@@ -3642,7 +4021,7 @@ mod tests {
         let a = add_alignment(&mut doc, "AL1", &[v(0.0, 0.0), v(200.0, 0.0)], None).unwrap();
         let b = add_alignment(&mut doc, "AL2", &[v(100.0, -100.0), v(100.0, 100.0)], None).unwrap();
         let c = add_alignment(&mut doc, "AL3", &[v(0.0, 50.0), v(200.0, 50.0)], None).unwrap();
-        assert!(add_curb_return(&mut doc, "X", a, -10.0, c, -10.0, true, 10.0, (5.0, 5.0), None).is_err());
+        add_curb_return(&mut doc, "X", a, -10.0, c, -10.0, true, 10.0, (5.0, 5.0), None).unwrap_err();
         // A left turn from AL1 into AL2, then a right turn into AL2 run
         // against its stationing.
         let left = add_curb_return(&mut doc, "CR1", a, -10.0, b, -10.0, true, 10.0, (5.0, 5.0), None).unwrap();
@@ -3650,7 +4029,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("civil-curb-returns-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let read = |h: Handle| match back.get_entity(h) {
             Some(crate::entities::EntityType::Extended(x)) => match &x.data {
                 crate::entities::ExtendedEntityData::Arch(r) => r.clone(),
@@ -3696,7 +4075,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("civil-curb-groups-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let read = |h: Handle| match back.get_entity(h) {
             Some(crate::entities::EntityType::Extended(x)) => match &x.data {
                 crate::entities::ExtendedEntityData::Arch(r) => r.clone(),
@@ -3716,7 +4095,7 @@ mod tests {
         assert!(end.distance(&v(76.85945875683416, 10.0)) < 1e-9);
         // A sine half-wave spiral past the length where its X stops growing
         // (about 3.83 R) is refused.
-        assert!(add_curb_return_with(&mut doc, "SW", a, -10.0, b, -10.0, true, CurbReturnCurve::SpiralCurveSpiral { spiral_in: 40.0, radius: 10.0, spiral_out: 6.0, shape: SpiralShape::SineHalfWave }, (5.0, 5.0), None).is_err());
+        add_curb_return_with(&mut doc, "SW", a, -10.0, b, -10.0, true, CurbReturnCurve::SpiralCurveSpiral { spiral_in: 40.0, radius: 10.0, spiral_out: 6.0, shape: SpiralShape::SineHalfWave }, (5.0, 5.0), None).unwrap_err();
         for (h, (shape, x)) in others.into_iter().zip(shapes) {
             let r = read(h);
             assert!(r.decode().strings[3].contains(&format!("\"SpiralType\": {}", shape.code())));
@@ -3749,7 +4128,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("civil-curb-leads-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let read = |h: Handle| match back.get_entity(h) {
             Some(crate::entities::EntityType::Extended(x)) => match &x.data {
                 crate::entities::ExtendedEntityData::Arch(r) => r.clone(),
@@ -3825,7 +4204,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("civil-alignment-byte-ids-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let a = match back.get_entity(handle) {
             Some(crate::entities::EntityType::Extended(x)) => match &x.data {
                 crate::entities::ExtendedEntityData::Arch(a) => a.clone(),
@@ -3946,7 +4325,10 @@ mod subrow_update {
                 let Some(crate::entities::EntityType::Extended(x)) = d.get_entity(handle) else { continue };
                 let crate::entities::ExtendedEntityData::Arch(a) = &x.data else { continue };
                 if let Some(bytes) = a.raw_dwg_data.as_deref() {
-                    std::fs::write(std::path::Path::new(&dir).join(format!("{tag}.bin")), bytes).ok();
+                    _ = std::fs::write(
+                        std::path::Path::new(&dir).join(format!("{tag}.bin")),
+                        bytes,
+                    );
                 }
             }
         }
@@ -4065,7 +4447,7 @@ mod subrow_update {
             assert_eq!(child(&doc), child(&app), "offset: the child record differs from the application's");
             assert_eq!(child(&back), child(&app), "offset: the roundtrip lost the child");
         }
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
     }
 
     /// The update-writer refusals, in-tree.
@@ -4076,13 +4458,13 @@ mod subrow_update {
         let al = add_alignment(&mut doc, "AL1", &v, None).unwrap();
         // A speed row needs a finite station on the alignment and a
         // finite speed.
-        assert!(add_alignment_design_speed_row(&mut doc, al, 300.0, 60.0).is_ok());
+        add_alignment_design_speed_row(&mut doc, al, 300.0, 60.0).unwrap();
         assert!(add_alignment_design_speed_row(&mut doc, al, 700.0, 60.0).is_err());
         assert!(add_alignment_design_speed_row(&mut doc, al, 200.0, -1.0).is_err());
         assert!(add_alignment_design_speed_row(&mut doc, al, f64::NAN, 60.0).is_err());
         // An equation inside the stations joins; at an end or twice at a
         // raw station it is refused.
-        assert!(add_alignment_station_equation(&mut doc, al, 400.0, 500.0, true).is_ok());
+        add_alignment_station_equation(&mut doc, al, 400.0, 500.0, true).unwrap();
         assert!(add_alignment_station_equation(&mut doc, al, 0.0, 100.0, true).is_err());
         assert!(add_alignment_station_equation(&mut doc, al, 600.0, 700.0, true).is_err());
         assert!(add_alignment_station_equation(&mut doc, al, 400.0, 450.0, true).is_err());
@@ -4100,11 +4482,10 @@ mod subrow_update {
         let path = std::env::temp_dir().join(format!("alignsub-eq-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = read(path.to_str().unwrap());
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let Some(crate::entities::EntityType::Extended(x)) = back.get_entity(al) else { panic!("gone") };
         let crate::entities::ExtendedEntityData::Arch(a) = &x.data else { panic!("not arch") };
         let equations = a.alignment_station_equations();
-        eprintln!("DEBUG equations={equations:?} anchors={:?}", a.alignment_anchors().map(|v| v.len()));
         assert_eq!(equations.len(), 2);
         assert_eq!((equations[0].raw, equations[0].back, equations[0].ahead), (200.0, 200.0, 300.0));
         assert_eq!((equations[1].raw, equations[1].back, equations[1].ahead), (400.0, 500.0, 500.0));

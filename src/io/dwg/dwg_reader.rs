@@ -112,10 +112,10 @@ mod template_tests {
             parse_template(&[1, 0, 0, 0, 1, 0], DxfVersion::AC1032).unwrap(),
             1
         );
-        assert!(parse_template(&[], DxfVersion::AC1032).is_err());
-        assert!(parse_template(&[0xFF, 0xFF, 0, 0], DxfVersion::AC1032).is_err());
-        assert!(parse_template(&[3, 0, b'a', b'b', b'c'], DxfVersion::AC1018).is_err());
-        assert!(parse_template(&[0, 0, 2, 0], DxfVersion::AC1032).is_err());
+        parse_template(&[], DxfVersion::AC1032).unwrap_err();
+        parse_template(&[0xFF, 0xFF, 0, 0], DxfVersion::AC1032).unwrap_err();
+        parse_template(&[3, 0, b'a', b'b', b'c'], DxfVersion::AC1018).unwrap_err();
+        parse_template(&[0, 0, 2, 0], DxfVersion::AC1032).unwrap_err();
     }
 }
 
@@ -1397,15 +1397,35 @@ impl<R: Read + Seek> DwgReader<R> {
                     .entities()
                     .map(|entity| entity.common().handle)
                     .collect();
+                // Dropped entities are taken off the block records in one
+                // pass afterwards: a visitor may drop most of the drawing.
+                let mut dropped = std::collections::HashSet::new();
                 for handle in handles {
                     let Some(entity) = document.get_entity(handle).cloned() else {
                         continue;
                     };
-                    let replacement = visit(&document, entity);
-                    document.remove_entity(handle);
-                    if let Some(entity) = replacement {
-                        document.add_entity(entity)?;
+                    let owner = entity.common().owner_handle;
+                    match visit(&document, entity) {
+                        Some(entity)
+                            if entity.common().handle == handle
+                                && entity.common().owner_handle == owner =>
+                        {
+                            document.replace_entity_arc(handle, std::sync::Arc::new(entity));
+                        }
+                        Some(entity) => {
+                            document.remove_entity(handle);
+                            document.add_entity(entity)?;
+                        }
+                        None => {
+                            document.remove_entity_arc(handle);
+                            dropped.insert(handle);
+                        }
                     }
+                }
+                for record in document.block_records.iter_mut() {
+                    record
+                        .entity_handles
+                        .retain(|handle| !dropped.contains(handle));
                 }
             }
             self.report_progress(1000);
@@ -1461,7 +1481,7 @@ impl<R: Read + Seek> DwgReader<R> {
             Err(e) => return Err(e),
         };
         if perf {
-            eprintln!(
+            diagnostic!(
                 "[perf] dwg-read header={:.1}ms sections={} pages={}",
                 stage_started.elapsed().as_secs_f64() * 1000.0,
                 info.section_descriptors.len(),
@@ -1668,6 +1688,7 @@ impl<R: Read + Seek> DwgReader<R> {
                                 // section base offset.
                                 if info.objects_base_offset != 0 {
                                     let base = info.objects_base_offset;
+                                    #[expect(clippy::iter_over_hash_type, reason = "each value is changed on its own")]
                                     for offset in hm.values_mut() {
                                         *offset -= base;
                                     }
@@ -1785,7 +1806,7 @@ impl<R: Read + Seek> DwgReader<R> {
         }
         self.report_progress(930);
         if perf {
-            eprintln!(
+            diagnostic!(
                 "[perf] dwg-read objects={:.1}ms handles={} entities={} objects={}",
                 objects_started.elapsed().as_secs_f64() * 1000.0,
                 handle_count,
@@ -1979,7 +2000,7 @@ impl<R: Read + Seek> DwgReader<R> {
         document.restore_constraint_vertex_ids();
 
         if perf {
-            eprintln!(
+            diagnostic!(
                 "[perf] dwg-read total={:.1}ms entities={} objects={} classes={}",
                 total_started.elapsed().as_secs_f64() * 1000.0,
                 document.entities().count(),
@@ -3021,7 +3042,7 @@ impl<R: Read + Seek> DwgReader<R> {
                         section_name
                     )));
                 }
-                let requested_size = usize::try_from(size).map_err(|_| {
+                let requested_size = usize::try_from(size).map_err(|_out_of_range| {
                     DxfError::Parse(format!(
                         "Section '{}' size {} does not fit in memory",
                         section_name, size
@@ -3092,7 +3113,7 @@ impl<R: Read + Seek> DwgReader<R> {
                     self.stream.read_exact(&mut buf)?;
                 }
                 if perf {
-                    eprintln!(
+                    diagnostic!(
                         "[perf] dwg-section name={} format=ac15 time={:.1}ms bytes={}",
                         section_name,
                         started.elapsed().as_secs_f64() * 1000.0,
@@ -3111,7 +3132,7 @@ impl<R: Read + Seek> DwgReader<R> {
         if info.is_ac18_format {
             let result = self.get_section_buffer_ac18(section_name, info);
             if perf {
-                eprintln!(
+                diagnostic!(
                     "[perf] dwg-section name={} format=ac18 time={:.1}ms bytes={}",
                     section_name,
                     started.elapsed().as_secs_f64() * 1000.0,
@@ -3361,7 +3382,7 @@ impl<R: Read + Seek> DwgReader<R> {
         result.truncate(total_size);
 
         if perf {
-            eprintln!(
+            diagnostic!(
                 "[perf] dwg-section name={} format=ac21 time={:.1}ms bytes={} pages={}",
                 section_name,
                 started.elapsed().as_secs_f64() * 1000.0,
@@ -4575,9 +4596,7 @@ mod section_recovery_tests {
     fn ac15_strict_mode_still_rejects_truncated_section() {
         let stream = Cursor::new(vec![0, 1, 2, 3, 4]);
         let mut reader = DwgReader::from_stream(stream);
-        assert!(reader
-            .get_section_buffer("AcDb:Header", &ac15_info(2, 10))
-            .is_err());
+        reader.get_section_buffer("AcDb:Header", &ac15_info(2, 10)).unwrap_err();
     }
 
     #[test]
@@ -4597,9 +4616,7 @@ mod section_recovery_tests {
     #[test]
     fn ac18_strict_mode_still_rejects_missing_page() {
         let mut reader = DwgReader::from_stream(Cursor::new(Vec::new()));
-        assert!(reader
-            .get_section_buffer("AcDb:Header", &ac18_info(7))
-            .is_err());
+        reader.get_section_buffer("AcDb:Header", &ac18_info(7)).unwrap_err();
     }
 }
 

@@ -204,6 +204,7 @@ fn tree_members(doc: &CadDocument, tree: Handle) -> Option<TreeMembers> {
 /// tree's member tags and every named group's head tag.
 fn used_name_tags(doc: &CadDocument) -> Vec<u32> {
     let mut used = Vec::new();
+    #[expect(clippy::iter_over_hash_type, reason = "the list is only searched")]
     for o in doc.objects.values() {
         let crate::objects::ObjectType::Arch(a) = o else { continue };
         if a.dxf_name != "AECC_GRADING_GROUP" {
@@ -412,7 +413,7 @@ const CARRIER_BITS: u32 = 56;
 /// recorded form's one-session constant, personal data kept out of the
 /// written files and the tree (the 2026-12-02 review).
 fn write_time_carrier() -> String {
-    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0) & ((1u128 << CARRIER_BITS) - 1);
+    let ms = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0) & ((1u128 << CARRIER_BITS) - 1);
     format!("{ms:056b}")
 }
 
@@ -527,11 +528,12 @@ mod tests {
     use crate::classes::civil::GradingGroupRecord;
     use crate::io::dwg::{DwgReader, DwgWriter};
     use crate::types::DxfVersion;
+    use std::fmt::Write as _;
 
     fn bl(value: u32) -> String {
         let mut bits = String::from("00");
         for b in value.to_le_bytes() {
-            bits.push_str(&format!("{b:08b}"));
+            write!(bits, "{b:08b}").unwrap();
         }
         bits
     }
@@ -541,7 +543,7 @@ mod tests {
     fn expected_bits() -> String {
         let mut bits = String::from("00");
         for b in 0x04BEu16.to_le_bytes() {
-            bits.push_str(&format!("{b:08b}"));
+            write!(bits, "{b:08b}").unwrap();
         }
         bits.push_str(&bl(259));
         bits.push_str("10");
@@ -562,7 +564,7 @@ mod tests {
         let mut doc = CadDocument::new();
         doc.version = DxfVersion::AC1032;
         let made = add_grading_group_tree(&mut doc).unwrap();
-        assert!(add_grading_group_tree(&mut doc).is_err());
+        add_grading_group_tree(&mut doc).unwrap_err();
         let record = tree(&doc).unwrap();
         assert_eq!(record.handle, made);
         assert_eq!(record.cpp_class_name, "AeccDbGradingGroup");
@@ -585,7 +587,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("civil-grading-tree-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         // The class table entry, as the application's own files carry it.
         let class = back.classes.get_by_name("AECC_GRADING_GROUP").unwrap();
         assert_eq!(class.cpp_class_name, "AeccDbGradingGroup");
@@ -626,7 +628,7 @@ mod tests {
     fn expected_group_bits(tag: u32) -> String {
         let mut bits = String::from("00");
         for b in 0x04BEu16.to_le_bytes() {
-            bits.push_str(&format!("{b:08b}"));
+            write!(bits, "{b:08b}").unwrap();
         }
         bits.push_str(&bl((0x8000_0000u32 | tag) as u32));
         bits.push_str("10");
@@ -634,7 +636,7 @@ mod tests {
         bits.push_str(&bl_byte(0x20));
         bits.push_str("00");
         for b in 0x80u32.to_le_bytes() {
-            bits.push_str(&format!("{b:08b}"));
+            write!(bits, "{b:08b}").unwrap();
         }
         bits.push_str(super::GROUP_TAIL);
         bits
@@ -645,7 +647,7 @@ mod tests {
     fn expected_tree_bits(tag: u32) -> String {
         let mut bits = String::from("00");
         for b in 0x04BEu16.to_le_bytes() {
-            bits.push_str(&format!("{b:08b}"));
+            write!(bits, "{b:08b}").unwrap();
         }
         bits.push_str(&bl(259));
         bits.push_str(&bl_byte(1));
@@ -672,7 +674,7 @@ mod tests {
         let mut doc = CadDocument::new();
         doc.version = DxfVersion::AC1032;
         let first = add_grading_group_named(&mut doc, "PARITY-GGW-01").unwrap();
-        assert!(add_grading_group_named(&mut doc, "").is_err());
+        add_grading_group_named(&mut doc, "").unwrap_err();
         let second = add_grading_group_named(&mut doc, "PARITY-GGW-02").unwrap();
         let tree = crate::classes::civil::create::support::root_node(&doc, 259).unwrap();
         // The tree lists both groups under their name tags.
@@ -715,7 +717,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("civil-grading-named-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         // The class table entry, as the application's own files carry it.
         let class = back.classes.get_by_name("AECC_GRADING_GROUP").unwrap();
         assert_eq!(class.cpp_class_name, "AeccDbGradingGroup");
@@ -808,7 +810,7 @@ mod tests {
     fn expected_with_members_bits(tag: u32) -> String {
         let mut b = String::from("00");
         for x in 0x04BEu16.to_le_bytes() {
-            b.push_str(&format!("{x:08b}"));
+            write!(b, "{x:08b}").unwrap();
         }
         b.push_str(&bl(0x8000_0000u32 | tag));
         b.push_str("10");
@@ -817,7 +819,7 @@ mod tests {
         b.push_str(&bl_byte(0));
         b.push_str("00");
         for x in [0u8; 4] {
-            b.push_str(&format!("{x:08b}"));
+            write!(b, "{x:08b}").unwrap();
         }
         b.push_str("0000000000000100");
         b.push_str(super::CLASS_TAIL);
@@ -832,18 +834,18 @@ mod tests {
         let bs = |v: i16, b: &mut String| match v {
             0 => b.push_str("10"),
             256 => b.push_str("11"),
-            v if v > 0 && v < 256 => b.push_str(&format!("01{v:08b}")),
-            v => {
+            _ if v > 0 && v < 256 => write!(b, "01{v:08b}").unwrap(),
+            _ => {
                 b.push_str("00");
                 for x in v.to_le_bytes() {
-                    b.push_str(&format!("{x:08b}"));
+                    write!(b, "{x:08b}").unwrap();
                 }
             }
         };
         let bd = |v: f64, b: &mut String| {
             b.push_str("00");
             for x in v.to_le_bytes() {
-                b.push_str(&format!("{x:08b}"));
+                write!(b, "{x:08b}").unwrap();
             }
         };
         for v in [80i16, 256, 0xC76Au16 as i16, 80, 80, 0] {
@@ -851,7 +853,7 @@ mod tests {
         }
         b.push_str("00");
         for x in crate::classes::civil::parcel_segments::SCHEMA.to_le_bytes() {
-            b.push_str(&format!("{x:08b}"));
+            write!(b, "{x:08b}").unwrap();
         }
         for v in [80i16, 0x1540, 0xC1C0u16 as i16] {
             bs(v, &mut b);
@@ -900,8 +902,8 @@ mod tests {
         let g1 = fresh_grading(&mut doc, site.value(), 9, [1, 1, 1], [4233.012378452553, 3646.866181775694, 650.6339697023699]);
         let g2 = fresh_grading(&mut doc, site.value(), 7, [1, 2, 3], [-20724.794727978413, 29050.012791655812, 83.33333333333333]);
         let made = add_grading_group_with_members(&mut doc, "PARITY-GGM-01", &[g1, g2]).unwrap();
-        assert!(add_grading_group_with_members(&mut doc, "PARITY-GGM-02", &[]).is_err());
-        assert!(add_grading_group_with_members(&mut doc, "PARITY-GGM-02", &[g1, g1]).is_err());
+        add_grading_group_with_members(&mut doc, "PARITY-GGM-02", &[]).unwrap_err();
+        add_grading_group_with_members(&mut doc, "PARITY-GGM-02", &[g1, g1]).unwrap_err();
         // The record decodes with its name, tag, parcel and members; all
         // three references are soft pointers, no terminator — the
         // capture's stream.
@@ -924,7 +926,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("civil-grading-members-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let record = match back.objects.get(&made) {
             Some(crate::objects::ObjectType::Arch(a)) => a.clone(),
             _ => panic!("not a civil object"),
@@ -974,7 +976,7 @@ mod tests {
     fn expected_criteria_bits(tag: u32, carrier: &str) -> String {
         let mut b = String::from("00");
         for x in 0x04BEu16.to_le_bytes() {
-            b.push_str(&format!("{x:08b}"));
+            write!(b, "{x:08b}").unwrap();
         }
         b.push_str(&bl(0x8000_0000u32 | tag));
         b.push_str("10101010");
@@ -993,7 +995,7 @@ mod tests {
     fn expected_criteria_wrapper_bits(tag: u32, carrier: &str) -> String {
         let mut b = String::from("00");
         for x in 0x04BEu16.to_le_bytes() {
-            b.push_str(&format!("{x:08b}"));
+            write!(b, "{x:08b}").unwrap();
         }
         b.push_str(&bl_byte(super::WRAPPER_ID));
         b.push_str(&bl_byte(1));
@@ -1045,7 +1047,7 @@ mod tests {
         let mut doc = CadDocument::new();
         doc.version = DxfVersion::AC1032;
         let made = add_grading_criteria_set(&mut doc, "Standard Set").unwrap();
-        assert!(add_grading_criteria_set(&mut doc, "Other").is_err());
+        add_grading_criteria_set(&mut doc, "Other").unwrap_err();
         let records = criteria_records(&doc);
         assert_eq!(records.len(), 2);
         let root = crate::classes::civil::create::support::root(&doc).unwrap();
@@ -1116,7 +1118,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("civil-grading-csdate-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         // The class table entry, as the application's own files carry it.
         let class = back.classes.get_by_name("AECC_GRADING_CRITERIA_SET").unwrap();
         assert_eq!(class.cpp_class_name, "AeccDbGradingCriteriaSet");

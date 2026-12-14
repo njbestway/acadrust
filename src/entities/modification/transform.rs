@@ -6,6 +6,7 @@
 use crate::entities::solid3d::AcisData;
 use crate::entities::*;
 use crate::types::{Matrix3, Transform, Vector2, Vector3};
+use std::fmt::Write as _;
 
 /// Compose `transform` into an ACIS body's placement (the SAT `transform`
 /// record) so the solid's actual geometry moves/rotates/scales, instead of
@@ -413,7 +414,7 @@ pub(crate) fn scale_inline_heights(contents: &mut String, factor: f64) {
                 let value = &rest[2..end];
                 if !value.ends_with(['x', 'X']) {
                     if let Ok(h) = value.trim().parse::<f64>() {
-                        out.push_str(&format!("\\H{};", h * factor));
+                        write!(out, "\\H{};", h * factor).unwrap();
                         rest = &rest[end + 1..];
                         continue;
                     }
@@ -510,6 +511,15 @@ fn same_plane(old_normal: Vector3, new_normal: Vector3) -> bool {
     (old_normal - new_normal).length_squared() < 1e-18
 }
 
+/// Group 12 offsets a dimension's drawn block. A zero offset stays zero when the transform turns or
+/// scales: moved as a point it would take the pivot's own movement, which the block does not make.
+fn moves_block_offset(transform: &Transform, offset: Vector3) -> bool {
+    let turns = [Vector3::UNIT_X, Vector3::UNIT_Y]
+        .into_iter()
+        .any(|axis| (transform.apply_rotation(axis) - axis).length_squared() > 1e-18);
+    !turns || offset.length_squared() > 1e-18
+}
+
 pub(crate) fn transform_dimension(e: &mut Dimension, transform: &Transform) {
     e.base_mut().common.raw_record = None;
     if let Dimension::Ordinate(d) = e {
@@ -529,7 +539,9 @@ pub(crate) fn transform_dimension(e: &mut Dimension, transform: &Transform) {
 
         let new_normal = transform_normal(transform, old_normal);
         let (old_ocs, new_wcs_to_ocs) = ocs_pair(old_normal, new_normal);
-        d.base.insertion_point = new_wcs_to_ocs * transform.apply(old_ocs * d.base.insertion_point);
+        if moves_block_offset(transform, d.base.insertion_point) {
+            d.base.insertion_point = new_wcs_to_ocs * transform.apply(old_ocs * d.base.insertion_point);
+        }
         d.base.normal = new_normal;
 
         // The horizontal direction is fixed in the plane: a rotate or mirror
@@ -578,12 +590,17 @@ pub(crate) fn transform_dimension(e: &mut Dimension, transform: &Transform) {
             transform,
         )
     };
-    let insertion_rotation = transform_dimension_angle(
-        old_normal,
-        new_normal,
-        e.base().insertion_rotation,
-        transform,
-    );
+    // AutoCAD's MIRROR leaves the block rotation (group 54) as it was.
+    let insertion_rotation = if is_reflecting(transform) {
+        e.base().insertion_rotation
+    } else {
+        transform_dimension_angle(
+            old_normal,
+            new_normal,
+            e.base().insertion_rotation,
+            transform,
+        )
+    };
     let linear_angles = match e {
         // An oblique angle of 0 means extension lines square to the
         // dimension line, which they stay whatever turns the dimension.
@@ -604,11 +621,14 @@ pub(crate) fn transform_dimension(e: &mut Dimension, transform: &Transform) {
         let base = e.base_mut();
         base.text_middle_point = transform.apply(base.text_middle_point);
         let (old_ocs, new_wcs_to_ocs) = ocs_pair(old_normal, new_normal);
-        base.insertion_point = new_wcs_to_ocs * transform.apply(old_ocs * base.insertion_point);
+        // A block drawn in place stays put: its rotation (group 54) would turn it about the origin.
+        if moves_block_offset(transform, base.insertion_point) {
+            base.insertion_point = new_wcs_to_ocs * transform.apply(old_ocs * base.insertion_point);
+            base.insertion_rotation = insertion_rotation;
+        }
         base.normal = new_normal;
         base.text_rotation = text_rotation;
         base.horizontal_direction = horizontal_direction;
-        base.insertion_rotation = insertion_rotation;
     }
 
     match e {
@@ -1592,7 +1612,7 @@ impl EntityType {
         }
         // Unknown records have no geometry for their XDATA to follow.
         if !matches!(self, EntityType::Unknown(_)) {
-            let _ = self.common_mut().extended_data.apply_transform(transform);
+            self.common_mut().extended_data.apply_transform(transform);
         }
         // Applying a semantic transform invalidates verbatim DWG provenance;
         // unknown entities have no editable geometry and keep their payload.

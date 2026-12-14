@@ -206,7 +206,7 @@ pub(crate) fn encode_tables(
     }
     encoded
         .try_into()
-        .map_err(|_| invalid("AC1009 table array length mismatch"))
+        .map_err(|_wrong_length| invalid("AC1009 table array length mismatch"))
 }
 
 pub(crate) fn encode_table(
@@ -370,7 +370,7 @@ pub(super) fn linetype_index(tables: &EntityTables, name: &str) -> Result<i16> {
                 "AC1009 record references missing linetype {name:?}"
             ))
         })?;
-    i16::try_from(index).map_err(|_| invalid("AC1009 linetype index exceeds 32767"))
+    i16::try_from(index).map_err(|_out_of_range| invalid("AC1009 linetype index exceeds 32767"))
 }
 
 pub(super) fn linetype_name(tables: &EntityTables, index: i16) -> Result<&str> {
@@ -484,7 +484,7 @@ fn encode_fields(
                 .map(|(_, value)| {
                     value
                         .parse::<f64>()
-                        .map_err(|_| invalid("Invalid AC1009 linetype dash"))
+                        .map_err(|e| invalid(format!("Invalid AC1009 linetype dash {value:?}: {e}")))
                 })
                 .collect::<Result<_>>()?;
             if dashes.len() > 12 {
@@ -582,7 +582,7 @@ fn encode_fields(
         "VX" => {
             writer.ushort(
                 u16::try_from(record.integer(90, 0))
-                    .map_err(|_| invalid("Invalid AC1009 viewport entity address"))?,
+                    .map_err(|_out_of_range| invalid("Invalid AC1009 viewport entity address"))?,
             );
             writer.short(checked_short(record.integer(91, -1), "viewport index")?);
             writer.short(checked_short(
@@ -719,11 +719,11 @@ fn swap_ucs_icon(value: i32) -> i32 {
 }
 
 fn checked_byte(value: i32, field: &str) -> Result<u8> {
-    u8::try_from(value).map_err(|_| invalid(format!("AC1009 {field} exceeds byte range")))
+    u8::try_from(value).map_err(|_out_of_range| invalid(format!("AC1009 {field} exceeds byte range")))
 }
 
 fn checked_short(value: i32, field: &str) -> Result<i16> {
-    i16::try_from(value).map_err(|_| invalid(format!("AC1009 {field} exceeds signed-short range")))
+    i16::try_from(value).map_err(|_out_of_range| invalid(format!("AC1009 {field} exceeds signed-short range")))
 }
 
 struct Writer {
@@ -1037,10 +1037,10 @@ mod tests {
         let (size, mut bytes) =
             encode_table("APPID", &[appid], &table, &HashMap::new(), "ANSI_1252").unwrap();
         bytes[1] ^= 1;
-        assert!(decode_table("APPID", &bytes, size, 1, &table, "ANSI_1252").is_err());
+        decode_table("APPID", &bytes, size, 1, &table, "ANSI_1252").unwrap_err();
         let long_name = "A".repeat(33);
         let long = record("APPID", &[(2, &long_name)]);
-        assert!(encode_table("APPID", &[long], &table, &HashMap::new(), "ANSI_1252").is_err());
+        encode_table("APPID", &[long], &table, &HashMap::new(), "ANSI_1252").unwrap_err();
         let named = record("APPID", &[(2, "\u{130}SLEM")]);
         let (size, bytes) = encode_table(
             "APPID",
@@ -1074,6 +1074,6 @@ mod tests {
         file.extend(&payload);
         file.extend(TABLE_END[7]);
         file[locators[7].address as usize - 16] ^= 1;
-        assert!(decode_tables(&file, &locators, "ANSI_1252").is_err());
+        decode_tables(&file, &locators, "ANSI_1252").unwrap_err();
     }
 }

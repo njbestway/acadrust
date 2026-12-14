@@ -45,8 +45,8 @@ fn rename_layer_rejections_leave_document_unchanged() {
     line.common.layer = "First".to_string();
     let entity_handle = document.add_entity(EntityType::Line(line)).unwrap();
 
-    assert!(document.rename_layer("First", "Second").is_err());
-    assert!(document.rename_layer("0", "Zero").is_err());
+    document.rename_layer("First", "Second").unwrap_err();
+    document.rename_layer("0", "Zero").unwrap_err();
 
     assert!(document.layers.contains("First"));
     assert!(document.layers.contains("Second"));
@@ -139,4 +139,40 @@ fn rename_layer_drops_raw_xdata_when_handle_is_repaired() {
         .extended_data
         .raw_dwg_eed
         .is_empty());
+}
+
+#[test]
+fn rename_layer_reaches_the_attributes_of_a_block_reference() {
+    let mut document = CadDocument::new();
+    document.layers.add(Layer::new("A")).unwrap();
+    let mut insert =
+        acadrust::entities::Insert::new("*Model_Space", acadrust::Vector3::new(0.0, 0.0, 0.0));
+    let mut attribute = acadrust::entities::AttributeEntity::default();
+    attribute.common.layer = "A".into();
+    insert.attributes.push(attribute);
+    let handle = document.add_entity(EntityType::Insert(insert)).unwrap();
+    document.rename_layer("A", "B").unwrap();
+    let Some(EntityType::Insert(insert)) = document.get_entity(handle) else {
+        panic!("insert")
+    };
+    assert_eq!(insert.attributes[0].common.layer, "B");
+}
+
+#[test]
+fn rename_layer_reaches_the_extended_data_of_an_attribute() {
+    let mut document = CadDocument::new();
+    document.layers.add(Layer::new("A")).unwrap();
+    let mut insert = acadrust::entities::Insert::new("*Model_Space", acadrust::Vector3::ZERO);
+    let mut attribute = acadrust::entities::AttributeEntity::default();
+    let mut record = ExtendedDataRecord::new("ACAD");
+    record.add_value(XDataValue::LayerName("A".into()));
+    attribute.common.extended_data.add_record(record);
+    insert.attributes.push(attribute);
+    let handle = document.add_entity(EntityType::Insert(insert)).unwrap();
+    document.rename_layer("A", "B").unwrap();
+    let Some(EntityType::Insert(insert)) = document.get_entity(handle) else {
+        panic!("insert")
+    };
+    let record = &insert.attributes[0].common.extended_data.records()[0];
+    assert!(matches!(&record.values[0], XDataValue::LayerName(name) if name == "B"));
 }

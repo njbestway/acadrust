@@ -208,7 +208,7 @@ fn triangle_model() -> AsmModel {
         lump,
     }); // 3
         // Face 4 and loop 5 reference each other; the indexes are fixed.
-    let face = model.push(AsmClass::Face {
+    model.push(AsmClass::Face {
         prev: -1,
         next: -1,
         first_loop: 5,
@@ -219,8 +219,7 @@ fn triangle_model() -> AsmModel {
         side: false,
         third_sense: None,
     }); // 4
-    let _ = face;
-    let _ = model.push(AsmClass::Loop {
+    model.push(AsmClass::Loop {
         head: [-1; 2],
         first_coedge: 6,
         face: 4,
@@ -288,11 +287,7 @@ fn triangle_model() -> AsmModel {
         // The first two edges bounded (a populated range: `true f64
         // true f64` on the wire), the last unbounded (`false false`) —
         // both polarity forms, on made-up values.
-        let parameter_range = if i < 2 {
-            Some((-2.5 + i as f64, lens[i]))
-        } else {
-            None
-        };
+        let parameter_range = (i < 2).then(|| (-2.5 + i as f64, lens[i]));
         model.push(AsmClass::StraightCurve { head: -1, origin, direction, parameter_range });
     }
     for p in [a, b, c] {

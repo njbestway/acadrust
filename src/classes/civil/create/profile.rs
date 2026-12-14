@@ -121,7 +121,7 @@ pub(super) fn identifier(doc: &CadDocument, profile: u64) -> Option<[u8; 16]> {
 /// are not of this form.
 pub(super) fn new_identifier(seed: u64) -> [u8; 16] {
     use std::hash::{BuildHasher, Hasher};
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let half = |salt: u64| {
         let mut h = std::collections::hash_map::RandomState::new().build_hasher();
         h.write_u128(now);
@@ -428,7 +428,7 @@ struct OffsetTail {
 /// BD 0, BD 0, BD 30, 5 x BS 0`; the tail's lists filled (see
 /// `profile::after_entities`); references 8 and 9 its companion, 15 the
 /// source profile (soft).
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one argument per field of the record it writes")]
 fn write_profile(doc: &mut CadDocument, common: EntityCommon, name: &str, parts: &[(i32, i32, i32, Part)], helpers: &[Handle; 7], style: u64, alignment: Handle, id: &[u8; 16], carry: &Carry) -> Result<Handle, DxfError> {
     write_profile_of(doc, common, name, parts, helpers, style, alignment, id, None, None, (0.0, 0.0), None, carry)
 }
@@ -510,7 +510,7 @@ fn write_key_value(w: &mut DwgMergedWriter, value: &super::super::alignment::Key
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one argument per field of the record it writes")]
 fn write_profile_of(doc: &mut CadDocument, common: EntityCommon, name: &str, parts: &[(i32, i32, i32, Part)], helpers: &[Handle; 7], style: u64, alignment: Handle, id: &[u8; 16], sampled: Option<&Sampled<'_>>, offset: Option<&OffsetTail>, extent: (f64, f64), curb_return: Option<[u64; 2]>, carry: &Carry) -> Result<Handle, DxfError> {
     let byte = |w: &mut DwgMergedWriter, v: u8| bits(w, &format!("{v:08b}"));
     // A profile of an alignment on a site is a member of the site's
@@ -1196,7 +1196,7 @@ pub fn add_surface_profile(doc: &mut CadDocument, alignment: Handle, surface: Ha
 /// -25.000": 137 records, 13 joints, 151 points, read back by
 /// [`super::super::profile::surface_chain`]). Listed without an anchor
 /// like [`add_surface_profile`].
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "public API: grouping the arguments into a struct would break callers")]
 pub fn add_surface_profile_with_chain(doc: &mut CadDocument, alignment: Handle, surface: Handle, name: &str, offset: f64, range: Option<(f64, f64)>, chain: &[Vector2], layer: Option<&str>) -> Result<Handle, DxfError> {
     if name.is_empty() || !offset.is_finite() {
         return Err(invalid("a surface profile needs a name and a finite offset"));
@@ -1275,7 +1275,7 @@ const OFFSET_END_ANCHOR: i32 = 0;
 /// mapped curve is an ellipse the circle only passes through at those
 /// points. Returns the entities in station order and, by source id,
 /// the ids (1 up, in station order) made from each.
-#[allow(clippy::type_complexity)]
+#[expect(clippy::type_complexity, reason = "a tuple of results that its callers destructure at once")]
 fn offset_entities(source: &[(i32, crate::classes::civil::ProfilePiece, [Vector2; 3], super::super::profile::ProfileCurve)], map: &[super::alignment::StationRow], slope: f64) -> Option<(Vec<ProfileEntity>, Vec<(i32, Vec<i32>)>)> {
     use crate::classes::civil::ProfilePiece;
     let tol = 1e-9 * map.last()?.parent.1.abs().max(1.0);
@@ -1363,7 +1363,7 @@ fn offset_entities(source: &[(i32, crate::classes::civil::ProfilePiece, [Vector2
 /// before the five `BD`, its own constant run in place of `END` and the
 /// two offset profiles and the curb return as its last references (soft;
 /// WC61).
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one argument per field of the record it writes")]
 pub(super) fn write_curb_return_profile(doc: &mut CadDocument, handle: Handle, id: &[u8; 16], alignment: Handle, name: &str, pvis: &[Vector2], curves: &[VerticalCurve], incoming: Handle, outgoing: Handle, style: Option<u64>, layer: Option<&str>) -> Result<Handle, DxfError> {
     if pvis.len() < 2 || pvis.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) || pvis.windows(2).any(|w| w[1].x <= w[0].x) {
         return Err(invalid("a curb return profile needs two or more finite PVIs with increasing stations"));
@@ -1664,15 +1664,15 @@ mod tests {
         let mut doc = drawing();
         let al = crate::classes::civil::add_alignment(&mut doc, "AL1", &[Vector2::new(0.0, 0.0), Vector2::new(100.0, 0.0)], None).unwrap();
         let v = [Vector2::new(0.0, 10.0), Vector2::new(50.0, 20.0), Vector2::new(100.0, 15.0)];
-        assert!(add_profile(&mut doc, al, "X", &v, &[], None).is_err());
-        assert!(add_profile(&mut doc, al, "X", &v, &[120.0], None).is_err());
-        assert!(add_profile(&mut doc, al, "X", &[v[1], v[0]], &[], None).is_err());
+        add_profile(&mut doc, al, "X", &v, &[], None).unwrap_err();
+        add_profile(&mut doc, al, "X", &v, &[120.0], None).unwrap_err();
+        add_profile(&mut doc, al, "X", &[v[1], v[0]], &[], None).unwrap_err();
         let p1 = add_profile(&mut doc, al, "P1", &v, &[0.0], None).unwrap();
         let p2 = add_profile(&mut doc, al, "P2", &v, &[20.0], None).unwrap();
         let path = std::env::temp_dir().join(format!("civil-profile-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let kinds = |h: Handle| arch(&back, h).profile_pieces().iter().map(|p| p.0).collect::<Vec<_>>();
         assert_eq!(kinds(p1), vec![ProfilePiece::Tangent, ProfilePiece::Tangent]);
         assert_eq!(kinds(p2), vec![ProfilePiece::Tangent, ProfilePiece::Parabola, ProfilePiece::Tangent]);
@@ -1694,7 +1694,7 @@ mod tests {
         assert_eq!(find(&ids[0]).unwrap() < find(&ids[1]).unwrap(), ids[0] < ids[1]);
         // A record that is not an alignment is refused.
         let mut doc = back;
-        assert!(add_profile(&mut doc, p1, "P3", &v, &[0.0], None).is_err());
+        add_profile(&mut doc, p1, "P3", &v, &[0.0], None).unwrap_err();
     }
 
     #[test]
@@ -1706,7 +1706,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("civil-profile-new-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let style = default_style(&back).unwrap();
         let st = object(&back, Handle::new(style)).unwrap();
         assert_eq!(st.dxf_name, "AECC_PROFILE_STYLE");
@@ -1725,13 +1725,13 @@ mod tests {
         let al = crate::classes::civil::add_alignment(&mut doc, "AL1", &[v(0.0, 0.0), v(300.0, 0.0)], None).unwrap();
         let pvis = [v(0.0, 10.0), v(50.0, 20.0), v(100.0, 15.0), v(150.0, 25.0), v(250.0, 18.0)];
         let curves = [VerticalCurve::Circular(50.0), VerticalCurve::Asymmetric { before: 8.0, after: 12.0 }, VerticalCurve::Parabola(20.0)];
-        assert!(add_profile_with_curves(&mut doc, al, "X", &pvis, &[VerticalCurve::Circular(2000.0), VerticalCurve::None, VerticalCurve::None], None).is_err());
-        assert!(add_profile_with_curves(&mut doc, al, "X", &pvis, &[VerticalCurve::Asymmetric { before: 0.0, after: 1.0 }, VerticalCurve::None, VerticalCurve::None], None).is_err());
+        add_profile_with_curves(&mut doc, al, "X", &pvis, &[VerticalCurve::Circular(2000.0), VerticalCurve::None, VerticalCurve::None], None).unwrap_err();
+        add_profile_with_curves(&mut doc, al, "X", &pvis, &[VerticalCurve::Asymmetric { before: 0.0, after: 1.0 }, VerticalCurve::None, VerticalCurve::None], None).unwrap_err();
         let p = add_profile_with_curves(&mut doc, al, "P1", &pvis, &curves, None).unwrap();
         let path = std::env::temp_dir().join(format!("civil-profile-curves-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let pieces = arch(&back, p).profile_pieces();
         let kinds: Vec<_> = pieces.iter().map(|p| p.0).collect();
         use ProfilePiece::*;
@@ -1750,7 +1750,7 @@ mod tests {
         let al = crate::classes::civil::add_alignment(&mut doc, "AL1", &[v(0.0, 0.0), v(100.0, 0.0)], None).unwrap();
         let pvis = [v(0.0, 10.0), v(50.0, 20.0), v(100.0, 15.0)];
         // A point no parabola at the PVI passes is refused.
-        assert!(add_profile_with_curves(&mut doc, al, "X", &pvis, &[VerticalCurve::ParabolaThrough(v(50.0, 30.0))], None).is_err());
+        add_profile_with_curves(&mut doc, al, "X", &pvis, &[VerticalCurve::ParabolaThrough(v(50.0, 30.0))], None).unwrap_err();
         let curves = [
             (VerticalCurve::ParabolaK(0.5), (42.5, 57.5)),
             (VerticalCurve::ParabolaRadius(50.0), (42.5, 57.5)),
@@ -1762,7 +1762,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("civil-profile-curve-kinds-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         for (h, (_, (from, to))) in handles.iter().zip(&curves) {
             let pieces = match back.get_entity(*h) {
                 Some(crate::entities::EntityType::Extended(x)) => match &x.data {
@@ -1784,13 +1784,13 @@ mod tests {
         let al = crate::classes::civil::add_alignment(&mut doc, "AL1", &[v(0.0, 0.0), v(100.0, 0.0)], None).unwrap();
         let pts = [(0.0, -10.0), (100.0, -10.0), (0.0, 10.0), (100.0, 10.0)].map(|(x, y)| crate::types::Vector3::new(x, y, 5.0));
         let s = crate::classes::civil::add_tin_surface(&mut doc, "S1", &pts, None).unwrap();
-        assert!(add_surface_profile(&mut doc, al, al, "X", 0.0, None, None).is_err());
-        assert!(add_surface_profile(&mut doc, al, s, "X", 0.0, Some((50.0, 150.0)), None).is_err());
+        add_surface_profile(&mut doc, al, al, "X", 0.0, None, None).unwrap_err();
+        add_surface_profile(&mut doc, al, s, "X", 0.0, Some((50.0, 150.0)), None).unwrap_err();
         let eg = add_surface_profile(&mut doc, al, s, "EG", 5.0, Some((10.0, 90.0)), None).unwrap();
         let path = std::env::temp_dir().join(format!("civil-surface-profile-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let arch = |h: Handle| match back.get_entity(h) {
             Some(EntityType::Extended(x)) => match &x.data {
                 ExtendedEntityData::Arch(a) => a.clone(),
@@ -1854,13 +1854,13 @@ mod tests {
         doc.version = DxfVersion::AC1032;
         let al = crate::classes::civil::add_alignment(&mut doc, "AL1", &[v(0.0, 0.0), v(100.0, 0.0)], None).unwrap();
         let t1 = ProfileEntity::Tangent { start: v(0.0, 10.0), end: v(40.0, 18.0) };
-        assert!(add_profile_entities(&mut doc, al, "X", &[ProfileEntity::FloatingParabolaGrade { end: v(60.0, 19.0), grade: -0.1 }], None).is_err());
+        add_profile_entities(&mut doc, al, "X", &[ProfileEntity::FloatingParabolaGrade { end: v(60.0, 19.0), grade: -0.1 }], None).unwrap_err();
         let three = add_profile_entities(&mut doc, al, "P3", &[t1, ProfileEntity::ParabolaThreePoints { start: v(40.0, 18.0), middle: v(50.0, 19.5), end: v(60.0, 19.0) }, ProfileEntity::Tangent { start: v(60.0, 19.0), end: v(100.0, 15.0) }], None).unwrap();
         let floating = add_profile_entities(&mut doc, al, "FK", &[t1, ProfileEntity::FloatingParabolaK { end: v(60.0, 19.0), k: 0.5, crest: true }], None).unwrap();
         let path = std::env::temp_dir().join(format!("civil-profile-entities-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let pieces = |h: Handle| match back.get_entity(h) {
             Some(EntityType::Extended(x)) => match &x.data {
                 ExtendedEntityData::Arch(a) => a.profile_pieces(),
@@ -1890,7 +1890,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("acadrust_offset_profile_{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let EntityType::Extended(x) = back.get_entity(op).unwrap() else { panic!() };
         let ExtendedEntityData::Arch(a) = &x.data else { panic!() };
         // The parabola crossing the arc's start is cut in two (OB01).
@@ -1923,11 +1923,11 @@ mod tests {
         let circle = add_offset_profile(&mut doc, fgr, off, "OPC", 0.04, None).unwrap();
         let line = add_offset_profile(&mut doc, fga, off, "OPA", 0.04, None).unwrap();
         let copy = add_static_profile(&mut doc, circle, "SFC", None).unwrap();
-        assert!(add_static_profile(&mut doc, fga, "X", None).is_err());
+        add_static_profile(&mut doc, fga, "X", None).unwrap_err();
         let path = std::env::temp_dir().join(format!("acadrust_offset_widening_{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let pieces = |h| arch(&back, h).profile_pieces().iter().map(|p| p.0).collect::<Vec<_>>();
         use ProfilePiece::{Circular as C, Parabola as P, Tangent as T};
         assert_eq!(pieces(circle), [T, C, C, C, P, C, P, C, T]);
@@ -1996,14 +1996,14 @@ mod tests {
         let al = crate::classes::civil::add_alignment(&mut doc, "AL1", &[v(0.0, 0.0), v(200.0, 0.0)], None).unwrap();
         let p1 = ProfileEntity::ParabolaThreePoints { start: v(0.0, 10.0), middle: v(25.0, 12.0), end: v(50.0, 11.0) };
         let p2 = ProfileEntity::ParabolaThreePoints { start: v(120.0, 15.0), middle: v(150.0, 16.0), end: v(180.0, 15.0) };
-        assert!(add_profile_entities(&mut doc, al, "X", &[ProfileEntity::Tangent { start: v(0.0, 10.0), end: v(50.0, 11.0) }, ProfileEntity::FloatingTangent { through: v(150.0, 14.0) }], None).is_err());
-        assert!(add_profile_entities(&mut doc, al, "X", &[p1, ProfileEntity::FreeTangent], None).is_err());
+        add_profile_entities(&mut doc, al, "X", &[ProfileEntity::Tangent { start: v(0.0, 10.0), end: v(50.0, 11.0) }, ProfileEntity::FloatingTangent { through: v(150.0, 14.0) }], None).unwrap_err();
+        add_profile_entities(&mut doc, al, "X", &[p1, ProfileEntity::FreeTangent], None).unwrap_err();
         let floating = add_profile_entities(&mut doc, al, "P4", &[p1, ProfileEntity::FloatingTangent { through: v(150.0, 14.0) }], None).unwrap();
         let free = add_profile_entities(&mut doc, al, "P5", &[p1, ProfileEntity::FreeTangent, p2], None).unwrap();
         let path = std::env::temp_dir().join(format!("civil-profile-tangents-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         // The tangents leave the parabolas where they touch them (the
         // application's stations: 25.836 and 22.102 to 134.741).
         let floating = arch(&back, floating).profile_pieces();
@@ -2045,7 +2045,7 @@ fn an_update_moves_adds_removes_pvis_and_round_trips() {
     let path = std::env::temp_dir().join(format!("civil-profile-update-{}.dwg", std::process::id()));
     DwgWriter::write_to_file(&path, &doc).unwrap();
     let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-    let _ = std::fs::remove_file(&path);
+    std::fs::remove_file(&path).unwrap();
     assert_eq!(arch(&back, p).profile_pvis().iter().map(|q| q.point).collect::<Vec<_>>(), vec![v(0.0, 10.0), v(150.0, 20.0), v(280.0, 16.0)]);
     assert_eq!(arch(&back, p).profile_vertical_curves(), Some(vec![VerticalCurve::Asymmetric { before: 30.0, after: 50.0 }]));
     // The alignment still lists the profile once, by the identifier

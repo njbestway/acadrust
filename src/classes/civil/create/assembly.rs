@@ -466,7 +466,7 @@ fn items(pkg: &PktPackage, side: PktSide, values: &[(String, PktValue)]) -> Resu
                 };
                 let v = match given {
                     Some(PktValue::Double(x)) => *x,
-                    None => number_default(p.default.as_deref().unwrap_or("")).parse().map_err(|_| invalid("a package number without its default"))?,
+                    None => number_default(p.default.as_deref().unwrap_or("")).parse().map_err(|_not_a_number| invalid("a package number without its default"))?,
                     _ => return Err(invalid("a number parameter takes a double")),
                 };
                 out.push(item(ITEM_DOUBLE, field, 0, v, Vec::new()));
@@ -798,7 +798,7 @@ fn read_cells(doc: &mut CadDocument, handle: Handle) -> Result<SubassemblyCells,
     let mut cursor = points.iter().map(|c| c.codes).sum::<usize>()
         + links.iter().map(|c| c.codes).sum::<usize>()
         + areas.iter().map(|c| c.codes).sum::<usize>();
-    let codes_at = super::super::subassembly::codes_start(&strings).ok_or_else(refused)?;
+    let codes_at = super::super::subassembly::codes_at(data, start, end, &strings).ok_or_else(refused)?;
     cursor += codes_at;
     for _ in 0..2 {
         (b.bit_long().ok_or_else(refused)? == 0)
@@ -1141,7 +1141,7 @@ pub fn set_subassembly_cells(
 /// `pkt` (the record keeps their MD5). The subassembly takes the drawing's
 /// default subassembly style (written when the drawing has none) and the
 /// assembly's code set style. The assembly must be one this crate writes.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "public API: grouping the arguments into a struct would break callers")]
 pub fn add_pkt_subassembly(doc: &mut CadDocument, assembly: Handle, name: &str, source: &PktSource, pkt: &PktPackage, side: PktSide, values: &[(String, PktValue)], layer: Option<&str>) -> Result<Handle, DxfError> {
     place_subassembly(doc, assembly, None, name, source, pkt, side, values, layer)
 }
@@ -1151,17 +1151,17 @@ pub fn add_pkt_subassembly(doc: &mut CadDocument, assembly: Handle, name: &str, 
 /// assembly; it joins the parent's group, after its last member, and the
 /// host places its layout (on `side`) at that point. Otherwise as
 /// [`add_pkt_subassembly`].
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "public API: grouping the arguments into a struct would break callers")]
 pub fn add_pkt_subassembly_on(doc: &mut CadDocument, parent: Handle, point: usize, name: &str, source: &PktSource, pkt: &PktPackage, side: PktSide, values: &[(String, PktValue)], layer: Option<&str>) -> Result<Handle, DxfError> {
     let Some(EntityType::Extended(x)) = doc.get_entity(parent) else { return Err(invalid("parent subassembly not found")) };
     let ExtendedEntityData::Arch(a) = &x.data else { return Err(invalid("not a subassembly")) };
     let assembly = a.subassembly_assembly().filter(|_| a.dxf_name == "AECC_SUBASSEMBLY").ok_or_else(|| invalid("not a subassembly of an assembly"))?;
     a.subassembly_shape().and_then(|s| s.points.get(point).copied()).ok_or_else(|| invalid("the parent has no such point"))?;
-    let point = u32::try_from(point).map_err(|_| invalid("the parent has no such point"))?;
+    let point = u32::try_from(point).map_err(|_out_of_range| invalid("the parent has no such point"))?;
     place_subassembly(doc, Handle::new(assembly), Some((parent, point)), name, source, pkt, side, values, layer)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "the shared body of several public functions, which pass their arguments through")]
 fn place_subassembly(doc: &mut CadDocument, assembly: Handle, attach: Option<(Handle, u32)>, name: &str, source: &PktSource, pkt: &PktPackage, side: PktSide, values: &[(String, PktValue)], layer: Option<&str>) -> Result<Handle, DxfError> {
     if name.is_empty() {
         return Err(invalid("a subassembly needs a name"));
@@ -1274,14 +1274,14 @@ mod tests {
         let mut doc = drawing();
         let a = add_assembly(&mut doc, "ASM1", Vector3::new(20.0, -60.0, 0.0), None).unwrap();
         let wide = [("Width".to_string(), PktValue::Double(4.0)), ("Depth".to_string(), PktValue::Double(0.25)), ("Slope".to_string(), PktValue::Double(-0.03))];
-        assert!(add_pkt_subassembly(&mut doc, a, "X", &source, &pkg, PktSide::Right, &[("Width".into(), PktValue::Integer(1))], None).is_err());
+        add_pkt_subassembly(&mut doc, a, "X", &source, &pkg, PktSide::Right, &[("Width".into(), PktValue::Integer(1))], None).unwrap_err();
         let r = add_pkt_subassembly(&mut doc, a, "LaneR", &source, &pkg, PktSide::Right, &wide, None).unwrap();
         let l = add_pkt_subassembly(&mut doc, a, "LaneL", &source, &pkg, PktSide::Left, &[], None).unwrap();
         assert!(root_node(&doc, KEY_NAME_TEMPLATES).is_some());
         let path = std::env::temp_dir().join(format!("civil-assembly-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let mut back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let (_, name, asm) = read_assembly(&mut back, a).unwrap();
         let subs: Vec<u64> = asm.groups.iter().flatten().map(|n| n.subassembly).collect();
         assert_eq!((name.as_str(), asm.location, subs), ("ASM1", Vector3::new(20.0, -60.0, 0.0), vec![r.value(), l.value()]));
@@ -1331,7 +1331,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("civil-chain-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let mut back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         // Two groups: each starts at the baseline, the others hang from
         // earlier members in the order added.
         let (_, _, asm) = read_assembly(&mut back, a).unwrap();
@@ -1462,7 +1462,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("civil-cells-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let mut back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let after = cells_of(&back, r);
         assert_eq!(after.0, bits);
         assert_eq!(after.1, strings);

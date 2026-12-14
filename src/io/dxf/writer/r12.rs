@@ -1072,12 +1072,12 @@ impl<'a, W: DxfStreamWriter> R12Writer<'a, W> {
             | (f.preset as i16) << 3
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "one argument per field of the record it writes")]
     fn write_attribute_text(
         &mut self,
         insertion: Vector3,
         alignment: Vector3,
-        height: f64,
+        _height: f64,
         rotation: f64,
         width: f64,
         oblique: f64,
@@ -1117,7 +1117,6 @@ impl<'a, W: DxfStreamWriter> R12Writer<'a, W> {
             // ATTRIB/ATTDEF use 74 for the vertical alignment
             self.writer.write_i16(74, v)?;
         }
-        let _ = height;
         Ok(())
     }
 

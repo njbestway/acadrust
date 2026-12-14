@@ -79,6 +79,20 @@ impl CadDocument {
                 }
             }
         }
+        // The tag set through `set_object_xdata_record` (a representation
+        // made or retagged after reading) lives in the object's XDATA.
+        if let Some(record) = self
+            .object_xdata(block)
+            .and_then(|x| x.get_record("AcDbBlockRepBTag"))
+        {
+            for value in &record.values {
+                if let XDataValue::Handle(handle) = value {
+                    if self.is_dynamic_block(*handle) {
+                        return Some(*handle);
+                    }
+                }
+            }
+        }
         if self.dwg_source_version.is_some() {
             return None;
         }
@@ -111,6 +125,73 @@ impl CadDocument {
             ObjectType::XRecord(r) => Some(r),
             _ => None,
         }
+    }
+
+    /// The definition value of the parameter with evaluation node `node_id`
+    /// that a lookup input column refers to: a number (distance) or a text.
+    fn definition_input(&self, graph: &BlockEvaluationGraph, node_id: i32) -> Option<BlockEvalValue> {
+        graph.nodes.iter().find_map(|n| {
+            let ObjectType::DynamicBlock(object) = self.objects.get(&n.expression)? else {
+                return None;
+            };
+            match &object.data {
+                DynamicBlockData::LinearParameter(p)
+                    if p.parameter.parameter.element.eval.node_id == node_id =>
+                {
+                    let two = &p.parameter;
+                    Some(BlockEvalValue::Real(
+                        (two.definition_end_point - two.definition_base_point).length(),
+                    ))
+                }
+                DynamicBlockData::PolarParameter(p)
+                    if p.parameter.parameter.element.eval.node_id == node_id =>
+                {
+                    let two = &p.parameter;
+                    Some(BlockEvalValue::Real(
+                        (two.definition_end_point - two.definition_base_point).length(),
+                    ))
+                }
+                DynamicBlockData::UserParameter(p)
+                    if p.parameter.parameter.element.eval.node_id == node_id =>
+                {
+                    Some(p.value.clone())
+                }
+                _ => None,
+            }
+        })
+    }
+
+    /// The first row of a lookup table whose input columns all equal the
+    /// definition values of their parameters. A table with no input column,
+    /// or an input whose definition value is unknown, matches no row.
+    fn lookup_definition_row<'a>(
+        &self,
+        graph: &BlockEvaluationGraph,
+        action: &'a BlockLookupAction,
+        width: usize,
+    ) -> Option<&'a [String]> {
+        let inputs: Vec<(usize, BlockEvalValue)> = action
+            .columns
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| !c.lookup_property)
+            .map(|(i, c)| Some((i, self.definition_input(graph, c.node_id)?)))
+            .collect::<Option<_>>()?;
+        if inputs.is_empty() {
+            return None;
+        }
+        action.expressions.chunks_exact(width).find(|row| {
+            inputs.iter().all(|(i, value)| match value {
+                BlockEvalValue::Real(v) => row[*i]
+                    .trim()
+                    .parse::<f64>()
+                    .is_ok_and(|c| (c - v).abs() <= 1e-6 * v.abs().max(1.0)),
+                BlockEvalValue::Short(v) => row[*i].trim().parse::<i16>() == Ok(*v),
+                BlockEvalValue::Long(v) => row[*i].trim().parse::<i32>() == Ok(*v),
+                BlockEvalValue::Text(v) => row[*i] == *v,
+                _ => false,
+            })
+        })
     }
 
     /// Public scalar properties. `None` reads definition defaults, never a sample
@@ -362,7 +443,7 @@ impl CadDocument {
                         .ok_or_else(|| format!("Missing lookup column for {}", p.lookup_name))?;
                     let mut allowed = Vec::new();
                     let width = usize::try_from(action.column_count)
-                        .map_err(|_| "Invalid lookup column count")?;
+                        .map_err(|_out_of_range| "Invalid lookup column count")?;
                     if width == 0 || column >= width {
                         return Err("Invalid lookup table dimensions".into());
                     }
@@ -391,10 +472,15 @@ impl CadDocument {
                             .cloned()
                             .unwrap_or(BlockEvalValue::Text(String::new()))
                     };
-                    let current = saved(id)?
-                        .and_then(cache_text)
-                        .map(BlockEvalValue::Text)
-                        .unwrap_or_else(|| fallback.clone());
+                    // With no saved cache AutoCAD shows the row whose input
+                    // columns equal the parameters' definition values.
+                    let current = match saved(id)? {
+                        Some(record) => cache_text(record).map(BlockEvalValue::Text),
+                        None => self
+                            .lookup_definition_row(graph, action, width)
+                            .map(|row| BlockEvalValue::Text(row[column].clone())),
+                    }
+                    .unwrap_or_else(|| fallback.clone());
                     if has_inputs && current == fallback && !allowed.contains(&fallback) {
                         allowed.push(fallback);
                     }

@@ -1003,16 +1003,18 @@ impl<'a> DwgObjectWriter<'a> {
             // Background flags BL 90 (0 = no background)
             self.writer.write_bit_long(e.background_fill_flags);
 
-            // A frame alone (0x10) does not carry fill properties in the
-            // R2018 layout. Including them shifts the annotative/column
-            // fields in ACAD. A frame combined with the fill/window-color
-            // bits (e.g. 0x12) DOES carry them in R2018: the reference
-            // writer emits scale/color/transparency there and its reader
-            // expects them — omitting shifts the R2018 block and the record
-            // is rejected ("Object improperly read: <AcDbMText>").
+            // A frame alone (0x10) has two layouts in R2018 DWGs. AutoCAD's has no
+            // fill properties after the flags (including them shifts the
+            // annotative and column fields, and AutoCAD rejects the entity); some
+            // BricsCAD records carry scale, color and transparency there and
+            // BricsCAD refuses the drawing without them. The reader notes which one
+            // it took in `frame_fill_properties`; a frame read in the payload layout
+            // is written in it, a new one gets AutoCAD's. Fill (0x01) and window
+            // color (0x02) always carry the properties.
             // Pre-R2018 layouts carry fill properties only on bit 0x01.
             let fill_present = if self.version.r2018_plus(self.dxf_version) {
                 (e.background_fill_flags & 0x03) != 0
+                    || (e.background_fill_flags & 0x10 != 0 && e.frame_fill_properties)
             } else {
                 (e.background_fill_flags & 0x01) != 0
             };
@@ -1328,16 +1330,8 @@ impl<'a> DwgObjectWriter<'a> {
                         self.owner_overrides.insert(*xdic, ah);
                     }
                 }
-                self.prev_handle = if i > 0 {
-                    Some(attrib_handles[i - 1])
-                } else {
-                    None
-                };
-                self.next_handle = if i + 1 < attrib_handles.len() {
-                    Some(attrib_handles[i + 1])
-                } else {
-                    None
-                };
+                self.prev_handle = (i > 0).then(|| attrib_handles[i - 1]);
+                self.next_handle = (i + 1 < attrib_handles.len()).then(|| attrib_handles[i + 1]);
                 self.write_attribute_entity_child(att, ah, e.common.handle);
             }
 
@@ -2691,11 +2685,7 @@ impl<'a> DwgObjectWriter<'a> {
         let saved_next = self.next_handle.take();
 
         for (i, (v, &vh)) in e.vertices.iter().zip(vertex_handles.iter()).enumerate() {
-            self.prev_handle = if i > 0 {
-                Some(vertex_handles[i - 1])
-            } else {
-                None
-            };
+            self.prev_handle = (i > 0).then(|| vertex_handles[i - 1]);
             self.next_handle = (i + 1 < vertex_handles.len()).then(|| vertex_handles[i + 1]);
             self.write_vertex2d(v, vh, &e.common);
         }
@@ -2854,11 +2844,7 @@ impl<'a> DwgObjectWriter<'a> {
         let saved_next = self.next_handle.take();
 
         for (i, (v, &vh)) in e.vertices.iter().zip(vertex_handles.iter()).enumerate() {
-            self.prev_handle = if i > 0 {
-                Some(vertex_handles[i - 1])
-            } else {
-                None
-            };
+            self.prev_handle = (i > 0).then(|| vertex_handles[i - 1]);
             self.next_handle = (i + 1 < vertex_handles.len()).then(|| vertex_handles[i + 1]);
             self.write_vertex3d(v, vh, &e.common);
         }
@@ -3027,16 +3013,9 @@ impl<'a> DwgObjectWriter<'a> {
 
         // Write vertex child entities (OBJ_VERTEX_PFACE = 13)
         for (v, &vh) in e.vertices.iter().zip(vertex_handles.iter()) {
-            self.prev_handle = if sub_idx > 0 {
-                Some(all_sub_handles[sub_idx - 1])
-            } else {
-                None
-            };
-            self.next_handle = if sub_idx + 1 < all_sub_handles.len() {
-                Some(all_sub_handles[sub_idx + 1])
-            } else {
-                None
-            };
+            self.prev_handle = (sub_idx > 0).then(|| all_sub_handles[sub_idx - 1]);
+            self.next_handle =
+                (sub_idx + 1 < all_sub_handles.len()).then(|| all_sub_handles[sub_idx + 1]);
             // Use vertex's own entity common (owner forced to polyface mesh)
             let mut vc = v.common.clone();
             vc.handle = vh;
@@ -3050,16 +3029,9 @@ impl<'a> DwgObjectWriter<'a> {
 
         // Write face child entities (OBJ_VERTEX_PFACE_FACE = 14)
         for (f, &fh) in e.faces.iter().zip(face_handles.iter()) {
-            self.prev_handle = if sub_idx > 0 {
-                Some(all_sub_handles[sub_idx - 1])
-            } else {
-                None
-            };
-            self.next_handle = if sub_idx + 1 < all_sub_handles.len() {
-                Some(all_sub_handles[sub_idx + 1])
-            } else {
-                None
-            };
+            self.prev_handle = (sub_idx > 0).then(|| all_sub_handles[sub_idx - 1]);
+            self.next_handle =
+                (sub_idx + 1 < all_sub_handles.len()).then(|| all_sub_handles[sub_idx + 1]);
             // Use face's own entity common (owner forced to polyface mesh)
             let mut fc = f.common.clone();
             fc.handle = fh;
@@ -3165,11 +3137,7 @@ impl<'a> DwgObjectWriter<'a> {
         let saved_next = self.next_handle.take();
 
         for (i, (v, &vh)) in e.vertices.iter().zip(vertex_handles.iter()).enumerate() {
-            self.prev_handle = if i > 0 {
-                Some(vertex_handles[i - 1])
-            } else {
-                None
-            };
+            self.prev_handle = (i > 0).then(|| vertex_handles[i - 1]);
             self.next_handle = (i + 1 < vertex_handles.len()).then(|| vertex_handles[i + 1]);
             let mut vc = v.common_for_write(&e.common);
             vc.handle = vh;
@@ -3621,8 +3589,7 @@ impl<'a> DwgObjectWriter<'a> {
 
     /// R2010+ inline cell.
     fn write_table_cell_r2010(&mut self, cell: &TableCell) {
-        let cell = cell.binary_layout();
-        let cell: &TableCell = &cell;
+        let cell: &TableCell = &cell.binary_layout();
         self.writer.write_bit_long(cell.state.bits() as i32);
         self.writer.write_variable_text(&cell.tooltip);
         self.writer.write_bit_long(cell.custom_data);
@@ -3756,8 +3723,7 @@ impl<'a> DwgObjectWriter<'a> {
     /// Pre-R2010 flat-format cell, in the legacy layout
     /// ([`TableCell::legacy_layout`]).
     fn write_table_cell_data(&mut self, cell: &TableCell) {
-        let cell = cell.legacy_layout();
-        let cell: &TableCell = &cell;
+        let cell: &TableCell = &cell.legacy_layout();
         // 1 (text) or 2 (block): an empty text cell is a text cell with an
         // empty value, as ODA writes it; ODA reads no value handle for a type
         // of 0 and loses its place in the handle stream.
@@ -3949,12 +3915,11 @@ impl<'a> DwgObjectWriter<'a> {
                     .copied()
                     .filter(|handle| !handle.is_null())
                     .or_else(|| {
-                        value.text_style_names.get(index).and_then(|name| {
-                            self.document
-                                .text_styles
-                                .get(name)
-                                .map(|style| style.handle)
-                        })
+                        let name = value.text_style_names.get(index)?;
+                        self.document
+                            .text_styles
+                            .get(name)
+                            .map(|style| style.handle)
                     })
                     .unwrap_or(Handle::NULL);
                 self.writer
@@ -4807,7 +4772,7 @@ impl<'a> DwgObjectWriter<'a> {
 
     // â”€â”€ Attribute Definition â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "one argument per field of the record it writes")]
     fn write_embedded_attribute_mtext(
         &mut self,
         embedded: Option<&MText>,
@@ -5088,7 +5053,7 @@ impl<'a> DwgObjectWriter<'a> {
 
     /// Write the TEXT entity data structure shared by Text, AttDef, and AttEntity.
     /// This matches the C# `writeTextEntity` method.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "one argument per field of the record it writes")]
     fn write_text_entity_data(
         &mut self,
         insertion_point: Vector3,

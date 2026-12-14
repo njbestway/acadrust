@@ -353,6 +353,10 @@ pub(super) struct Group {
 
 /// The group plots of a group record in the layout [`write_group`]
 /// writes (its constant values as in every sample), `None` otherwise.
+#[expect(
+    clippy::float_cmp_const,
+    reason = "a plot matches the default one only bit for bit"
+)]
 fn plots_of(a: &ArchEntityData) -> Option<Vec<(i32, crate::types::Vector3, i32)>> {
     let tail = u64::from_str_radix(PLOT_TAIL, 2).ok()?;
     a.section_view_group_plots()?
@@ -911,15 +915,15 @@ mod tests {
         let al = crate::classes::civil::add_alignment(&mut doc, "AL1", &[v(0.0, 0.0), v(100.0, 0.0)], None).unwrap();
         // A new drawing has the default label styles.
         let g = add_sample_line_group(&mut doc, al, "SLG1", None).unwrap();
-        assert!(add_sample_line(&mut doc, g, "X", 150.0, 5.0, 5.0, None).is_err());
-        assert!(add_sample_line(&mut doc, g, "X", 50.0, -5.0, 5.0, None).is_err());
+        add_sample_line(&mut doc, g, "X", 150.0, 5.0, 5.0, None).unwrap_err();
+        add_sample_line(&mut doc, g, "X", 50.0, -5.0, 5.0, None).unwrap_err();
         let a = add_sample_line(&mut doc, g, "SL1", 50.0, 10.0, 10.0, None).unwrap();
         let b = add_sample_line(&mut doc, g, "SL2", 80.0, 20.0, 15.0, None).unwrap();
         let c = add_sample_line(&mut doc, g, "SL3", 20.0, 7.0, 5.0, None).unwrap();
         let path = std::env::temp_dir().join(format!("civil-sample-lines-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let group = read_group(&back, g).unwrap();
         assert_eq!(group.lines, vec![c.value(), a.value(), b.value()]);
         let label = super::super::labels::default_label_style(&back, super::super::labels::SAMPLE_LINE_LABELS).unwrap();
@@ -943,7 +947,7 @@ mod tests {
         let al = crate::classes::civil::add_alignment(&mut doc, "AL1", &[v(0.0, 0.0), v(100.0, 0.0)], None).unwrap();
         let g = add_sample_line_group(&mut doc, al, "SLG1", None).unwrap();
         // Both vertices on one side: at the nearest vertex's station.
-        assert!(add_sample_line_through(&mut doc, g, "X", 40.0, &[(45.0, 5.0), (55.0, 15.0)], None).is_err());
+        add_sample_line_through(&mut doc, g, "X", 40.0, &[(45.0, 5.0), (55.0, 15.0)], None).unwrap_err();
         let one = add_sample_line_through(&mut doc, g, "SL0", 45.0, &[(45.0, 5.0), (55.0, 15.0)], None).unwrap();
         assert_eq!(read_line(&doc, one).unwrap().sides, [vec![], vec![(5.0, 0.0), (15.0, 10.0)]]);
         let line = add_sample_line_through(&mut doc, g, "SL1", 40.0, &[(38.0, -12.0), (40.0, -4.0), (42.0, 6.0), (41.0, 14.0)], None).unwrap();
@@ -964,13 +968,13 @@ mod tests {
         let b = add_sample_line(&mut doc, g, "SL2", 20.0, 5.0, 5.0, None).unwrap();
         let p = |x: f64, y: f64| crate::types::Vector3::new(x, y, 10.0 + x / 10.0);
         let surface = crate::classes::civil::add_tin_surface(&mut doc, "S1", &[p(-10.0, -40.0), p(110.0, -40.0), p(110.0, 40.0), p(-10.0, 40.0)], None).unwrap();
-        assert!(add_sections(&mut doc, g, al).is_err());
+        add_sections(&mut doc, g, al).unwrap_err();
         let made = add_sections(&mut doc, g, surface).unwrap();
-        assert!(add_sections(&mut doc, g, surface).is_err());
+        add_sections(&mut doc, g, surface).unwrap_err();
         let path = std::env::temp_dir().join(format!("civil-sections-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let group = read_group(&back, g).unwrap();
         assert_eq!(group.lines, vec![b.value(), a.value()]);
         // The drawing gets the default section style.
@@ -984,7 +988,7 @@ mod tests {
         assert_eq!(s.decode().strings[2], "SLG1 - SL1 - S1(1)");
         assert_eq!(s.typed_handles().iter().map(|r| r.0).collect::<Vec<_>>(), vec![0, 0, section_style.value(), a.value(), surface.value()]);
         // A group that samples a source takes no more lines.
-        assert!(add_sample_line(&mut doc, g, "SL3", 70.0, 5.0, 5.0, None).is_err());
+        add_sample_line(&mut doc, g, "SL3", 70.0, 5.0, 5.0, None).unwrap_err();
     }
 
     #[test]
@@ -1004,7 +1008,7 @@ mod tests {
         let g = add_sample_line_group(&mut doc, al, "SLG1", None).unwrap();
         // A line at the arc length stands (the chord sum refused it).
         add_sample_line(&mut doc, g, "SL1", len, 5.0, 5.0, None).unwrap();
-        assert!(add_sample_line(&mut doc, g, "SL2", len + 1.0, 5.0, 5.0, None).is_err());
+        add_sample_line(&mut doc, g, "SL2", len + 1.0, 5.0, 5.0, None).unwrap_err();
     }
 
     #[test]
@@ -1106,7 +1110,7 @@ mod tests {
             std::env::temp_dir().join(format!("civil-slstat-zero-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let mut back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let raw =
             |doc: &CadDocument, h: Handle| arch(doc, h).unwrap().raw_dwg_data.clone().unwrap();
         let before = [g, a, b].map(|h| raw(&back, h));
@@ -1186,7 +1190,7 @@ mod tests {
             std::env::temp_dir().join(format!("civil-slstat-edit-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let l = read_line(&back, s1).unwrap();
         assert_eq!(l.station, len);
         assert_eq!(l.sides, [vec![(-25.0, 0.0)], vec![(12.0, 0.0)]]);
@@ -1817,10 +1821,11 @@ fn application_form_group(doc: &mut CadDocument, g: Handle) {
 /// sides, the counts and `tail`, with the record's references and texts.
 #[cfg(test)]
 fn app_form_line(doc: &mut CadDocument, h: Handle, station: f64, left: &[(f64, f64)], right: &[(f64, f64)], tail: &str) {
+    use std::fmt::Write as _;
     let l = read_line(doc, h).unwrap();
     let mut prefix = String::from("00");
     for b in 0x4000_813Du32.to_le_bytes() {
-        prefix.push_str(&format!("{b:08b}"));
+        write!(prefix, "{b:08b}").unwrap();
     }
     prefix.push_str(&"0100110101".repeat(24));
     prefix.push_str("0100110");

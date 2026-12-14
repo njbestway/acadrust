@@ -256,6 +256,42 @@ pub enum AlignmentElementKind {
     Other { element_type: i32, constraint: Option<i32> },
 }
 
+impl AlignmentElementKind {
+    /// Whether the element is one of the line kinds (a fixed, floating,
+    /// free or from-point line): a tangent label labels a line element.
+    pub fn is_line(&self) -> bool {
+        matches!(
+            self,
+            Self::FixedLine { .. }
+                | Self::FloatingLine { .. }
+                | Self::FloatingLineOnNext { .. }
+                | Self::FreeLine
+                | Self::FloatingLineFrom { .. }
+        )
+    }
+
+    /// Whether the element is one of the arc kinds (a fixed, floating,
+    /// free, to/from-point or three-centered arc, a circle, a widening
+    /// or a best fit): a curve label labels an arc element. A spiral
+    /// kind is neither (see [`Self::is_line`]).
+    pub fn is_arc(&self) -> bool {
+        matches!(
+            self,
+            Self::FixedArc { .. }
+                | Self::FloatingArc { .. }
+                | Self::FloatingArcToPoint { .. }
+                | Self::FloatingArcFromPoint { .. }
+                | Self::FreeArc { .. }
+                | Self::FloatingArcOnNext { .. }
+                | Self::Circle { .. }
+                | Self::ThreeCenteredArc { .. }
+                | Self::WideningCurves { .. }
+                | Self::WideningCompoundReverse { .. }
+                | Self::BestFitArc { .. }
+        )
+    }
+}
+
 /// One source point of a best-fit arc's regression record.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -377,7 +413,7 @@ fn gauss(f: impl Fn(f64) -> f64, a: f64, b: f64) -> f64 {
 
 /// A spiral given as a tangent offset `y(x)` from the tangent at its
 /// zero-curvature end: its `X`, `y` and the slope `y'`.
-#[allow(clippy::type_complexity)]
+#[expect(clippy::type_complexity, reason = "a tuple of results that its callers destructure at once")]
 fn offset_curve(shape: SpiralShape, length: f64, r: f64) -> (f64, Box<dyn Fn(f64) -> f64>, Box<dyn Fn(f64) -> f64>) {
     // The value halving `[lo, hi]` finds where `f` rises through zero.
     let halve = |f: &dyn Fn(f64) -> f64, mut lo: f64, mut hi: f64| {
@@ -4245,7 +4281,7 @@ fn end_of(state: State, parts: &[(f64, f64, f64)]) -> State {
 }
 
 /// Points of an offset alignment's spiral and its end state.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one argument per parameter of the geometry it computes")]
 fn parallel_spiral(
     point: Vector2,
     d: Vector2,
@@ -4579,11 +4615,11 @@ fn between_circles(
     let seeds: Vec<(f64, f64)> = (-12..=12)
         .flat_map(|i| values.iter().map(move |v| (end_angle + 0.1 * f64::from(i), *v)))
         .collect();
-    newton2(residual, &seeds)
+    let (angle, value) = newton2(residual, &seeds)
         .into_iter()
         .filter(|(angle, value)| parts(k1, k2, *value).is_some_and(|p| p.iter().all(|x| x.2 >= -1e-9)) && angle.is_finite())
-        .min_by(|a, b| normalize(a.0 - end_angle).abs().total_cmp(&normalize(b.0 - end_angle).abs()))
-        .and_then(|(angle, value)| lay(angle, value))
+        .min_by(|a, b| normalize(a.0 - end_angle).abs().total_cmp(&normalize(b.0 - end_angle).abs()))?;
+    lay(angle, value)
 }
 
 /// Spiral out of a fixed arc and a reverse spiral into a curve through
@@ -4673,6 +4709,7 @@ pub(super) fn superelevation_view(strings: &[String], refs: &[(u64, u8)]) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fmt::Write as _;
 
     #[test]
     fn reads_and_places_elements_floating_on_the_next_one() {
@@ -4911,7 +4948,7 @@ mod tests {
         let bl = |v: i32| match v {
             0 => "10".to_string(),
             -1 => format!("00{}", "1".repeat(32)),
-            v => format!("01{:08b}", v),
+            _ => format!("01{:08b}", v),
         };
         let node = format!("{}{}{}{}", bl(2), bl(-1), bl(2), bl(-1));
         let bd50 = format!("00{}", 50.0f64.to_le_bytes().iter().map(|b| format!("{b:08b}")).collect::<String>());
@@ -4944,7 +4981,7 @@ mod tests {
         let bl = |v: i32| match v {
             0 => "10".to_string(),
             -1 => format!("00{}", "1".repeat(32)),
-            v => format!("01{:08b}", v),
+            _ => format!("01{:08b}", v),
         };
         let bd = |v: f64| format!("00{}", v.to_le_bytes().iter().map(|b| format!("{b:08b}")).collect::<String>());
         let entry = |kind: i32, fields: &[i32]| {
@@ -5070,14 +5107,27 @@ mod tests {
         let bl = |v: i32| match v {
             0 => "10".to_string(),
             -1 => format!("00{}", "1".repeat(32)),
-            v => format!("01{:08b}", v),
+            _ => format!("01{:08b}", v),
         };
         let bd = |v: f64| format!("00{}", v.to_le_bytes().iter().map(|b| format!("{b:08b}")).collect::<String>());
         let node = format!("{}{}{}{}", bl(3), bl(-1), bl(3), bl(-1));
         let station = |kind: i32, offset: f64, region: f64, slopes: &[f64]| {
             let mut s = format!("{}{}{}{}0{node}{}", bl(3), bl(kind), bd(offset), bd(region), bl(slopes.len() as i32));
             for (side, inside, lane, slope) in [(1, 0, 1, slopes[0]), (2, 0, 1, slopes[1])] {
-                s += &format!("{}{}{}{}{}{}{}0{node}{}{}", bl(side), bl(inside), bl(lane), bl(3), bl(kind), bd(offset), bd(region), bd(0.0), bd(slope));
+                write!(
+                    s,
+                    "{}{}{}{}{}{}{}0{node}{}{}",
+                    bl(side),
+                    bl(inside),
+                    bl(lane),
+                    bl(3),
+                    bl(kind),
+                    bd(offset),
+                    bd(region),
+                    bd(0.0),
+                    bd(slope)
+                )
+                .unwrap();
             }
             s
         };
@@ -5118,7 +5168,7 @@ mod tests {
         let bl = |v: i32| match v {
             0 => "10".to_string(),
             -1 => format!("00{}", "1".repeat(32)),
-            v => format!("01{:08b}", v),
+            _ => format!("01{:08b}", v),
         };
         let bd = |v: f64| format!("00{}", v.to_le_bytes().iter().map(|b| format!("{b:08b}")).collect::<String>());
         let node = format!("{}{}{}{}", bl(3), bl(-1), bl(3), bl(-1));
@@ -5148,7 +5198,7 @@ mod tests {
         // BL 0x06034486 (00 + four bytes, low first), then two RD.
         let mut bits = String::from("00");
         for b in 0x0603_4486u32.to_le_bytes().iter().chain(1.5f64.to_le_bytes().iter()).chain((-2.25f64).to_le_bytes().iter()) {
-            bits += &format!("{b:08b}");
+            write!(bits, "{b:08b}").unwrap();
         }
         let data: Vec<u8> = bits.as_bytes().chunks(8).map(|c| c.iter().fold(0u8, |v, d| v << 1 | u8::from(*d == b'1'))).collect();
         let mut b = Bits::new(&data, 0, bits.len());

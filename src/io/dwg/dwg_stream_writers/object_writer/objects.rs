@@ -376,7 +376,7 @@ impl<'a> DwgObjectWriter<'a> {
 
     /// Write a single non-graphical object record.
     pub(super) fn write_object(&mut self, obj: &ObjectType) {
-        if self.lacks_object_class(obj) || self.document.is_orphan_dimension_association(obj) {
+        if self.lacks_object_class(obj) || self.document.is_unwritten_object(obj) {
             return;
         }
         let preserved_record = match obj {
@@ -1549,7 +1549,7 @@ impl<'a> DwgObjectWriter<'a> {
                 None => false,
             },
             Some(obj) if self.lacks_object_class(obj) => false,
-            Some(obj) if self.document.is_orphan_dimension_association(obj) => false,
+            Some(obj) if self.document.is_unwritten_object(obj) => false,
             Some(obj) => match obj {
                 ObjectType::VisualStyle(_) => {
                     (self.version.r2007_plus()
@@ -2501,9 +2501,11 @@ impl<'a> DwgObjectWriter<'a> {
                     }
                     DimSubtype::Radial { first_arc_pt } => pt(first_arc_pt),
                     DimSubtype::RadialLarge {
+                        first_arc_pt,
                         ovr_center,
                         jog_point,
                     } => {
+                        pt(first_arc_pt);
                         pt(ovr_center);
                         pt(jog_point);
                     }

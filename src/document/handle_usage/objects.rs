@@ -114,6 +114,7 @@ fn context(v: &ObjectContextData, u: &mut HandleUsage) -> Result<()> {
                     def_pt: _,
                 }
                 | DimSubtype::RadialLarge {
+                    first_arc_pt: _,
                     ovr_center: _,
                     jog_point: _,
                 }
@@ -834,7 +835,7 @@ const _: fn(&TableCellBorder) = |v| {
 };
 
 #[cfg(test)]
-#[allow(clippy::field_reassign_with_default)] // Independently mutate one carrier per case.
+#[expect(clippy::field_reassign_with_default, reason = "each case mutates one field of a default value on its own")]
 mod slot_tests {
     use super::*;
     const HIGH: u64 = (1u64 << 53) + 17;
@@ -1315,7 +1316,6 @@ mod slot_tests {
 }
 
 #[cfg(test)]
-#[allow(clippy::field_reassign_with_default)] // Independently mutate one carrier per case.
 mod refusal_tests {
     use super::*;
     #[test]
@@ -1382,7 +1382,7 @@ mod refusal_tests {
 }
 
 #[cfg(test)]
-#[allow(clippy::field_reassign_with_default)] // Independently mutate one carrier per case.
+#[expect(clippy::field_reassign_with_default, reason = "each case mutates one field of a default value on its own")]
 mod more_nested_tests {
     use super::*;
     #[test]
@@ -1413,7 +1413,6 @@ mod more_nested_tests {
 }
 
 #[cfg(test)]
-#[allow(clippy::field_reassign_with_default)] // Independently mutate one carrier per case.
 mod context_refusal_tests {
     use super::*;
     #[test]

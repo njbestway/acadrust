@@ -122,8 +122,8 @@ impl GltfImporter {
                 0x4E4F534A => {
                     // "JSON"
                     let json_str = std::str::from_utf8(&self.data[pos..pos + chunk_length])
-                        .map_err(|_| {
-                            DxfError::ImportError("Invalid UTF-8 in GLB JSON chunk".to_string())
+                        .map_err(|e| {
+                            DxfError::ImportError(format!("Invalid UTF-8 in GLB JSON chunk: {e}"))
                         })?;
                     json_value = Some(JsonValue::parse(json_str)?);
                 }
@@ -837,7 +837,7 @@ mod tests {
     fn test_glb_magic() {
         let importer = GltfImporter::from_bytes(b"not glb".to_vec());
         // Should parse as gltf text — will fail JSON parse
-        assert!(importer.import().is_err());
+        importer.import().unwrap_err();
     }
 
     #[test]

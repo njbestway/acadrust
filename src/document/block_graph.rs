@@ -174,9 +174,9 @@ impl CadDocument {
                 .insert(parameter.handle, parameter);
         }
         for (data, definition) in &graph.representations {
-            let mut definition = *definition;
-            rewrite(&mut definition);
-            self.block_representations.insert(remap[data], definition);
+            let mut rewritten = *definition;
+            rewrite(&mut rewritten);
+            self.block_representations.insert(remap[data], rewritten);
         }
         for (handle, data) in &graph.xdata {
             let mut copy = ExtendedData::new();
@@ -190,7 +190,7 @@ impl CadDocument {
                 if !self.app_ids.contains(&record.application_name) {
                     let mut app = crate::tables::AppId::new(&record.application_name);
                     app.handle = self.allocate_handle();
-                    let _ = self.app_ids.add(app);
+                    self.app_ids.add_missing(app);
                 }
                 copy.add_record(record);
             }

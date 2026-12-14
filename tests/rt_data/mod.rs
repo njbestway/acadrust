@@ -6,7 +6,7 @@
 //! Every test writes with the civil writers, saves the drawing as a DWG to a
 //! unique scratch file, reopens it with the reader and asserts what
 //! `docs/civil-write.md` documents for the written records.
-#![allow(dead_code)]
+#![expect(dead_code, reason = "each rt_data_* test uses only some of these helpers")]
 
 use acadrust::classes::arch::{ArchEntityData, ArchObject};
 use acadrust::entities::{EntityType, ExtendedEntityData};
@@ -33,7 +33,7 @@ pub fn rt_data_roundtrip(doc: &CadDocument) -> CadDocument {
         .expect("reopen the scratch DWG")
         .read()
         .expect("parse the scratch DWG");
-    let _ = std::fs::remove_file(&path);
+    std::fs::remove_file(&path).unwrap();
     back
 }
 

@@ -66,6 +66,11 @@ fn source_state_diagnostics(document: &CadDocument, diagnostics: &mut Vec<ReadDi
             }
         }
     }
+    // By handle, the first entry winning, so each entity costs one lookup.
+    let mut blocks_by_handle = HashMap::new();
+    for record in document.block_records.iter() {
+        blocks_by_handle.entry(record.handle).or_insert(record);
+    }
     for entity in &document.entities {
         let common = entity.common();
         let handle = common.handle;
@@ -74,10 +79,7 @@ fn source_state_diagnostics(document: &CadDocument, diagnostics: &mut Vec<ReadDi
             EntityType::BlockEnd(_) => ("ENDBLK", true),
             _ => continue,
         };
-        let record = document
-            .block_records
-            .iter()
-            .find(|record| record.handle == common.owner_handle);
+        let record = blocks_by_handle.get(&common.owner_handle);
         match record {
             None => report(
                 "orphan-block-marker",
@@ -110,11 +112,15 @@ fn source_state_diagnostics(document: &CadDocument, diagnostics: &mut Vec<ReadDi
             }
         }
     }
+    let mut layers_by_handle = HashMap::new();
+    for layer in document.layers.iter() {
+        layers_by_handle.entry(layer.handle).or_insert(layer);
+    }
     for entity in document.entities() {
         let common = entity.common();
         let kind = entity.as_entity().entity_type();
         if let Some(layer_handle) = common.layer_handle.filter(|handle| !handle.is_null()) {
-            match document.layers.iter().find(|layer| layer.handle == layer_handle) {
+            match layers_by_handle.get(&layer_handle) {
                 None => report(
                     "unresolved-layer-handle",
                     common.handle,
@@ -196,12 +202,13 @@ fn source_state_diagnostics(document: &CadDocument, diagnostics: &mut Vec<ReadDi
     for linetype in document.line_types.iter() {
         use crate::tables::linetype::LineTypeComplexContent;
         let unstyled = linetype.elements.iter().enumerate().find_map(|(index, element)| {
-            element.complex.as_ref().and_then(|complex| match complex.content {
+            let complex = element.complex.as_ref()?;
+            match complex.content {
                 LineTypeComplexContent::Shape { shape_number } if complex.style_handle.is_null() => {
                     Some((index, shape_number, complex.source_flags))
                 }
                 _ => None,
-            })
+            }
         });
         if let Some((index, shape_number, flags)) = unstyled {
             // Shape 0 under the bare shape flag is what simple linetypes
@@ -486,6 +493,7 @@ fn vertex_chain_ranks(
         return None;
     }
     let mut incoming = HashSet::new();
+    #[expect(clippy::iter_over_hash_type, reason = "fills a set")]
     for handle in &members {
         if let Some(next) = next_handles.get(&Handle::from(*handle)) {
             if members.contains(&next.value()) {
@@ -582,10 +590,10 @@ impl Pass2Output {
         }
     }
 
-    fn add_entity(&mut self, entity: EntityType) -> std::result::Result<Handle, ()> {
+    fn push_entity(&mut self, entity: EntityType) -> Handle {
         let handle = entity.common().handle;
         self.entities.push(std::sync::Arc::new(entity));
-        Ok(handle)
+        handle
     }
 
     fn discard_record(&mut self, handle: Handle) {
@@ -740,7 +748,6 @@ impl HandleMaps {
             .unwrap_or_else(|| "Standard".to_string())
     }
 
-    #[allow(dead_code)]
     fn dimstyle_name(&self, handle: u64) -> String {
         self.dim_styles
             .get(&handle)
@@ -783,6 +790,7 @@ fn mtext_from_data(data: entities::MTextData, common: EntityCommon, maps: &Handl
     e.line_spacing_factor = data.linespacing_factor;
     e.line_spacing_style = crate::entities::LineSpacingStyle::from(data.linespacing_style);
     e.background_fill_flags = data.background_flags;
+    e.frame_fill_properties = data.frame_fill_properties;
     e.background_scale = data.background_scale;
     e.background_color = data.background_color;
     e.background_transparency = data.background_transparency;
@@ -918,7 +926,7 @@ impl DwgDocumentBuilder {
         }
         let (_, mut reader) = self.obj_reader.read_record_at(offset).ok()?;
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = self
+            self
                 .obj_reader
                 .read_common_entity_data(&mut reader, OBJ_BLOCK);
             reader.read_variable_text()
@@ -1213,7 +1221,7 @@ impl DwgDocumentBuilder {
         }
         self.report_progress(75);
         if perf {
-            eprintln!(
+            diagnostic!(
                 "[perf] dwg-build catalog={:.1}ms records={}",
                 catalog_started.elapsed().as_secs_f64() * 1000.0,
                 record_catalog.len(),
@@ -1738,8 +1746,8 @@ impl DwgDocumentBuilder {
         // Clear initialisation-defaults for block records first: the
         // defaults (created by CadDocument::new()) use handles 0x15 / 0x18
         // which may collide with objects from the DWG file.
-        let _ = document.block_records.remove("*Model_Space");
-        let _ = document.block_records.remove("*Paper_Space");
+        document.block_records.remove("*Model_Space");
+        document.block_records.remove("*Paper_Space");
 
         let layer_transparency_app_handle = parsed_entries.iter().find_map(|entry| match entry {
             ParsedEntry::AppId(handle, data)
@@ -1791,7 +1799,7 @@ impl DwgDocumentBuilder {
             .iter()
             .any(|entry| matches!(entry, ParsedEntry::Layer(..)))
         {
-            let _ = document.layers.remove("0");
+            document.layers.remove("0");
         }
         for entry in &parsed_entries {
             match entry {
@@ -1921,9 +1929,7 @@ impl DwgDocumentBuilder {
                     } else if data.name.eq_ignore_ascii_case("*Paper_Space") {
                         document.header.paper_space_block_handle = br.handle;
                     }
-                    // Remove default entry if it exists, then add
-                    let _ = document.block_records.remove(&data.name);
-                    let _ = document.block_records.add(br);
+                    document.block_records.add_last(br);
                 }
                 ParsedEntry::Style(h, data) => {
                     let mut style = crate::tables::TextStyle::new(&data.name);
@@ -1941,10 +1947,11 @@ impl DwgDocumentBuilder {
                     // Only mark xref-dependent if the xref block record handle is valid
                     style.xref_dependent = data.xref_dependent && data.xref_handle != 0;
                     style.xref_block_record_handle = Handle::from(data.xref_handle);
-                    // Use add_allow_duplicate for shape-file-only styles (empty name)
-                    // so multiple empty-named styles are preserved. Named styles use
-                    // add_or_replace to avoid duplicates (e.g. "Standard").
-                    if data.name.is_empty() {
+                    // Shape-file styles may share a name: they are often unnamed,
+                    // and a host records each xref's shape fonts as `SHAPE|REF`.
+                    // Keep them all; other named styles use add_or_replace to
+                    // avoid duplicates (e.g. "Standard").
+                    if data.name.is_empty() || data.is_shape_file {
                         document.text_styles.add_allow_duplicate(style);
                     } else {
                         document.text_styles.add_or_replace(style);
@@ -1966,7 +1973,7 @@ impl DwgDocumentBuilder {
                                 LineTypeComplexContent, LineTypeComplexData, LineTypeElement,
                             };
                             let is_complex = linetype_segment_is_complex(s, sh);
-                            let complex = if is_complex {
+                            let complex = is_complex.then(|| {
                                 let content = if s.dwg_flags & 0x02 != 0 {
                                     LineTypeComplexContent::Text {
                                         text: s.text.clone(),
@@ -1976,7 +1983,7 @@ impl DwgDocumentBuilder {
                                         shape_number: s.shape_number,
                                     }
                                 };
-                                Some(LineTypeComplexData {
+                                LineTypeComplexData {
                                     content,
                                     style_handle: Handle::from(sh),
                                     scale: s.scale,
@@ -1985,18 +1992,15 @@ impl DwgDocumentBuilder {
                                     upright: s.dwg_flags & 0x08 != 0,
                                     source_flags: s.dwg_flags as u8,
                                     offset: [s.offset_x, s.offset_y],
-                                })
-                            } else {
-                                None
-                            };
+                                }
+                            });
                             LineTypeElement {
                                 length: s.length,
                                 complex,
                             }
                         })
                         .collect();
-                    let _ = document.line_types.remove(&data.name);
-                    let _ = document.line_types.add(lt);
+                    document.line_types.add_last(lt);
                 }
                 ParsedEntry::DimStyle(h, data) => {
                     let mut ds = crate::tables::DimStyle::new(&data.name);
@@ -2118,8 +2122,7 @@ impl DwgDocumentBuilder {
                     if data.dimltex2_handle != 0 {
                         ds.dimltex2_handle = Handle::from(data.dimltex2_handle);
                     }
-                    let _ = document.dim_styles.remove(&data.name);
-                    let _ = document.dim_styles.add(ds);
+                    document.dim_styles.add_last(ds);
                 }
                 ParsedEntry::View(h, data) => {
                     let mut view = crate::tables::View::new(&data.name);
@@ -2162,8 +2165,7 @@ impl DwgDocumentBuilder {
                     view.sun_handle = Handle::from(data.sun_handle);
                     view.named_ucs_handle = Handle::from(data.named_ucs_handle);
                     view.base_ucs_handle = Handle::from(data.base_ucs_handle);
-                    let _ = document.views.remove(&data.name);
-                    let _ = document.views.add(view);
+                    document.views.add_last(view);
                 }
                 ParsedEntry::Ucs(h, data) => {
                     let mut ucs = crate::tables::Ucs::new(&data.name);
@@ -2180,8 +2182,7 @@ impl DwgDocumentBuilder {
                     ucs.xref_resolved = data.xref_resolved;
                     ucs.xref_dependent = data.xref_dependent;
                     ucs.xref_handle = Handle::from(data.xref_handle);
-                    let _ = document.ucss.remove(&data.name);
-                    let _ = document.ucss.add(ucs);
+                    document.ucss.add_last(ucs);
                 }
                 ParsedEntry::VPort(h, data) => {
                     if !cleared_default_vports {
@@ -2252,8 +2253,7 @@ impl DwgDocumentBuilder {
                 ParsedEntry::AppId(h, data) => {
                     let mut app = crate::tables::AppId::new(&data.name);
                     app.handle = Handle::from(*h);
-                    let _ = document.app_ids.remove(&data.name);
-                    let _ = document.app_ids.add(app);
+                    document.app_ids.add_last(app);
                 }
                 ParsedEntry::Vx(h, data) => {
                     let mut record = crate::tables::VxTableRecord::new(&data.name);
@@ -2309,7 +2309,7 @@ impl DwgDocumentBuilder {
         // that corrupt the file when written back as DXF.
         document.objects.clear();
         if perf {
-            eprintln!(
+            diagnostic!(
                 "[perf] dwg-build pass1={:.1}ms tables={} blocks={} owner-links={}",
                 pass1_started.elapsed().as_secs_f64() * 1000.0,
                 parsed_entries.len(),
@@ -2509,6 +2509,7 @@ impl DwgDocumentBuilder {
                             .warnings
                             .retain(|(warning_handle, _)| *warning_handle != handle);
                         chunk.pending.polylines.retain(|(h, _)| *h != handle);
+                        #[expect(clippy::iter_over_hash_type, reason = "each value is changed on its own")]
                         for vertices in chunk.pending.vertices.values_mut() {
                             vertices.retain(|vertex| match vertex {
                                 PendingVertex::V2D(data) => data.handle.value() != handle,
@@ -2517,6 +2518,7 @@ impl DwgDocumentBuilder {
                             });
                         }
                         chunk.pending.seqends.retain(|_, h| h.value() != handle);
+                        #[expect(clippy::iter_over_hash_type, reason = "each value is changed on its own")]
                         for attributes in chunk.pending_attributes.values_mut() {
                             attributes
                                 .retain(|attribute| attribute.common.handle.value() != handle);
@@ -2585,6 +2587,7 @@ impl DwgDocumentBuilder {
             let commit_started = web_time::Instant::now();
             for mut chunk in chunks {
                 if capture_raw {
+                    #[expect(clippy::iter_over_hash_type, reason = "each vertex has one owner")]
                     for (&owner, vertices) in &chunk.pending.vertices {
                         for vertex in vertices {
                             document
@@ -2592,9 +2595,11 @@ impl DwgDocumentBuilder {
                                 .insert(vertex.handle().value(), owner);
                         }
                     }
+                    #[expect(clippy::iter_over_hash_type, reason = "each SEQEND has one owner")]
                     for (&owner, handle) in &chunk.pending.seqends {
                         document.raw_record_owners.insert(handle.value(), owner);
                     }
+                    #[expect(clippy::iter_over_hash_type, reason = "each attribute has one owner")]
                     for (&owner, attributes) in &chunk.pending_attributes {
                         for attribute in attributes {
                             document
@@ -2666,6 +2671,7 @@ impl DwgDocumentBuilder {
                 } else {
                     document.add_loaded_entity_batch(&mut chunk.output.entities);
                 }
+                #[expect(clippy::iter_over_hash_type, reason = "each owner has its own list")]
                 for (owner, mut vertices) in chunk.pending.vertices.drain() {
                     pending
                         .vertices
@@ -2678,6 +2684,7 @@ impl DwgDocumentBuilder {
                     .vertex_order
                     .extend(chunk.pending.vertex_order.drain());
                 pending.polylines.append(&mut chunk.pending.polylines);
+                #[expect(clippy::iter_over_hash_type, reason = "each owner has its own list")]
                 for (owner, mut attributes) in chunk.pending_attributes.drain() {
                     pending_attributes
                         .entry(owner)
@@ -2723,7 +2730,7 @@ impl DwgDocumentBuilder {
             self.report_progress(value.min(870) as u16);
         }
         if perf {
-            eprintln!(
+            diagnostic!(
                 "[perf] dwg-build pass2={:.1}ms decode={:.1}ms commit={:.1}ms records={} threads={}",
                 pass2_started.elapsed().as_secs_f64() * 1000.0,
                 decode_seconds * 1000.0,
@@ -2942,16 +2949,21 @@ impl DwgDocumentBuilder {
         // carries a separate unnamed flag. Restore the public name without
         // using it to synthesize or overwrite that flag.
         {
-            let group_names: HashMap<Handle, String> = document
+            let mut dictionaries: Vec<_> = document
                 .objects
-                .values()
-                .filter_map(|object| match object {
+                .iter()
+                .filter_map(|(handle, object)| match object {
                     crate::objects::ObjectType::Dictionary(dictionary) => {
-                        Some(dictionary.entries.iter())
+                        Some((*handle, dictionary))
                     }
                     _ => None,
                 })
-                .flatten()
+                .collect();
+            // Lowest handle last: it names a group that several list.
+            dictionaries.sort_unstable_by_key(|(handle, _)| std::cmp::Reverse(*handle));
+            let group_names: HashMap<Handle, String> = dictionaries
+                .into_iter()
+                .flat_map(|(_, dictionary)| &dictionary.entries)
                 .filter_map(|(name, handle)| {
                     matches!(
                         document.objects.get(handle),
@@ -2960,6 +2972,7 @@ impl DwgDocumentBuilder {
                     .then(|| (*handle, name.clone()))
                 })
                 .collect();
+            #[expect(clippy::iter_over_hash_type, reason = "each value is changed on its own")]
             for (handle, name) in group_names {
                 if let Some(crate::objects::ObjectType::Group(group)) =
                     document.objects.get_mut(&handle)
@@ -3059,7 +3072,7 @@ impl DwgDocumentBuilder {
         // Use the block's entity list (R2004+) or first/last linked chain
         // (R13-R2000) to identify each paper space and restore its order.
         if perf {
-            eprintln!(
+            diagnostic!(
                 "[perf] dwg-build post={:.1}ms",
                 post_started.elapsed().as_secs_f64() * 1000.0,
             );
@@ -3098,7 +3111,7 @@ impl DwgDocumentBuilder {
             source_record_order.as_ref(),
         );
         if perf {
-            eprintln!(
+            diagnostic!(
                 "[perf] dwg-build ownership={:.1}ms entities={} blocks={}",
                 ownership_started.elapsed().as_secs_f64() * 1000.0,
                 document.entities.len(),
@@ -3132,6 +3145,7 @@ impl DwgDocumentBuilder {
         if !root_is_dictionary {
             let header_root = document.header.named_objects_dict_handle;
             let mut invalid_root_votes: HashMap<Handle, usize> = HashMap::new();
+            #[expect(clippy::iter_over_hash_type, reason = "counts votes")]
             for (handle, reactors) in &document.reactors_by_handle {
                 if !matches!(
                     document.objects.get(handle),
@@ -3153,7 +3167,7 @@ impl DwgDocumentBuilder {
             }
             let previous_root = invalid_root_votes
                 .into_iter()
-                .max_by_key(|(_, count)| *count)
+                .max_by_key(|(handle, count)| (*count, std::cmp::Reverse(*handle)))
                 .map(|(handle, _)| handle)
                 .filter(|handle| !handle.is_null())
                 .unwrap_or(header_root);
@@ -3434,7 +3448,7 @@ impl DwgDocumentBuilder {
             }
         }
         if perf {
-            eprintln!(
+            diagnostic!(
                 "[perf] dwg-build annotative={:.1}ms",
                 annotative_started.elapsed().as_secs_f64() * 1000.0,
             );
@@ -3540,6 +3554,7 @@ impl DwgDocumentBuilder {
                 // Objects keep their EED in `eed_by_handle`; decode it the
                 // same way so the DXF writer can write it after the object.
                 let mut object_xdata = std::collections::HashMap::new();
+                #[expect(clippy::iter_over_hash_type, reason = "each record goes under its own key")]
                 for (handle, blocks) in &document.eed_by_handle {
                     match document.objects.get(handle) {
                         // FIELD decodes its XDATA onto `Field::xdata` itself.
@@ -3570,7 +3585,7 @@ impl DwgDocumentBuilder {
             }
         }
         if perf {
-            eprintln!(
+            diagnostic!(
                 "[perf] dwg-build eed={:.1}ms",
                 eed_started.elapsed().as_secs_f64() * 1000.0,
             );
@@ -3997,6 +4012,7 @@ impl DwgDocumentBuilder {
                     } else {
                         document.header.paper_space_block_handle = fresh;
                     }
+                    #[expect(clippy::iter_over_hash_type, reason = "each value is changed on its own")]
                     for obj in document.objects.values_mut() {
                         if let crate::objects::ObjectType::Layout(l) = obj {
                             if l.block_record == h {
@@ -4034,7 +4050,8 @@ impl DwgDocumentBuilder {
                         }
                     }
                 }
-                let _ = document.block_records.add(br);
+                // A record of the same name under another handle is kept.
+                document.block_records.add_missing(br);
                 added_record = true;
             }
             if added_record {
@@ -4057,6 +4074,11 @@ impl DwgDocumentBuilder {
         // are assembled.
         Self::hydrate_block_markers(document);
         Self::number_paper_space_viewports(document);
+        // Before R2018 a multiline attribute is stored as one attribute per
+        // line plus an ACAD_MLATT record, as in DXF.
+        if document.version < crate::types::DxfVersion::AC1032 {
+            crate::io::dxf::multiline_attributes::merge(document);
+        }
         document.ensure_model_layout();
 
         document.original_objects = document
@@ -4066,11 +4088,11 @@ impl DwgDocumentBuilder {
             .map(|(handle, object)| (*handle, object.clone()))
             .collect();
         if perf {
-            eprintln!(
+            diagnostic!(
                 "[perf] dwg-build repair={:.1}ms",
                 repair_started.elapsed().as_secs_f64() * 1000.0,
             );
-            eprintln!(
+            diagnostic!(
                 "[perf] dwg-build tail={:.1}ms total={:.1}ms",
                 tail_started.elapsed().as_secs_f64() * 1000.0,
                 build_started.elapsed().as_secs_f64() * 1000.0,
@@ -4298,7 +4320,7 @@ impl DwgDocumentBuilder {
                     e.end = data.end;
                     e.thickness = data.thickness;
                     e.normal = data.normal;
-                    let _ = document.add_entity(EntityType::Line(e));
+                    document.push_entity(EntityType::Line(e));
                 }
                 OBJ_POINT => {
                     let data = entities::read_point(&mut reader);
@@ -4308,7 +4330,7 @@ impl DwgDocumentBuilder {
                     e.thickness = data.thickness;
                     e.normal = data.normal;
                     e.x_axis_angle = data.x_axis_angle;
-                    let _ = document.add_entity(EntityType::Point(e));
+                    document.push_entity(EntityType::Point(e));
                 }
                 OBJ_CIRCLE => {
                     let data = entities::read_circle(&mut reader);
@@ -4318,7 +4340,7 @@ impl DwgDocumentBuilder {
                     e.radius = data.radius;
                     e.thickness = data.thickness;
                     e.normal = data.normal;
-                    let _ = document.add_entity(EntityType::Circle(e));
+                    document.push_entity(EntityType::Circle(e));
                 }
                 OBJ_LIGHT => {
                     let data = entities::read_light(&mut reader, photometric_lighting);
@@ -4345,7 +4367,7 @@ impl DwgDocumentBuilder {
                     e.shadow_map_softness = data.shadow_map_softness;
                     e.photometric_mode = data.photometric_mode;
                     e.photometric_data = data.photometric_data;
-                    let _ = document.add_entity(EntityType::Light(Box::new(e)));
+                    document.push_entity(EntityType::Light(Box::new(e)));
                 }
                 OBJ_CAMERA
                 | OBJ_SECTIONOBJECT
@@ -4398,7 +4420,7 @@ impl DwgDocumentBuilder {
                         ),
                         _ => unreachable!(),
                     };
-                    let _ = document.add_entity(EntityType::Extended(Box::new(ExtendedEntity {
+                    document.push_entity(EntityType::Extended(Box::new(ExtendedEntity {
                         common: entity_common,
                         data,
                     })));
@@ -4413,7 +4435,7 @@ impl DwgDocumentBuilder {
                     e.end_angle = data.end_angle;
                     e.thickness = data.thickness;
                     e.normal = data.normal;
-                    let _ = document.add_entity(EntityType::Arc(e));
+                    document.push_entity(EntityType::Arc(e));
                 }
                 OBJ_ELLIPSE => {
                     let data = entities::read_ellipse(&mut reader);
@@ -4425,19 +4447,19 @@ impl DwgDocumentBuilder {
                     e.start_parameter = data.start_parameter;
                     e.end_parameter = data.end_parameter;
                     e.normal = data.normal;
-                    let _ = document.add_entity(EntityType::Ellipse(e));
+                    document.push_entity(EntityType::Ellipse(e));
                 }
                 OBJ_RAY => {
                     let data = entities::read_ray(&mut reader);
                     let mut e = Ray::new(data.base_point, data.direction);
                     e.common = entity_common;
-                    let _ = document.add_entity(EntityType::Ray(e));
+                    document.push_entity(EntityType::Ray(e));
                 }
                 OBJ_XLINE => {
                     let data = entities::read_xline(&mut reader);
                     let mut e = XLine::new(data.base_point, data.direction);
                     e.common = entity_common;
-                    let _ = document.add_entity(EntityType::XLine(e));
+                    document.push_entity(EntityType::XLine(e));
                 }
                 OBJ_SOLID | OBJ_TRACE => {
                     let data = entities::read_solid(&mut reader);
@@ -4452,7 +4474,7 @@ impl DwgDocumentBuilder {
                     e.thickness = data.thickness;
                     e.normal = data.normal;
                     e.is_trace = type_code == OBJ_TRACE;
-                    let _ = document.add_entity(EntityType::Solid(e));
+                    document.push_entity(EntityType::Solid(e));
                 }
                 OBJ_3DFACE => {
                     let data = entities::read_face3d(&mut reader, self.obj_reader.version());
@@ -4469,7 +4491,7 @@ impl DwgDocumentBuilder {
                         data.invisible_edges as u8,
                     );
                     e.common = entity_common;
-                    let _ = document.add_entity(EntityType::Face3D(e));
+                    document.push_entity(EntityType::Face3D(e));
                 }
                 OBJ_SHAPE => {
                     let data = entities::read_shape(&mut reader);
@@ -4484,7 +4506,7 @@ impl DwgDocumentBuilder {
                     e.shape_number = data.shape_number as i32;
                     e.normal = data.normal;
                     e.style_handle = Some(Handle::from(data.style_handle));
-                    let _ = document.add_entity(EntityType::Shape(e));
+                    document.push_entity(EntityType::Shape(e));
                 }
 
                 // ── Moderate entities ──────────────────────────────
@@ -4510,7 +4532,7 @@ impl DwgDocumentBuilder {
                     e.rotation = data.rotation;
                     e.normal = data.normal;
                     e.view_rep_handle = view_rep_handle;
-                    let _ = document.add_entity(EntityType::Insert(e));
+                    document.push_entity(EntityType::Insert(e));
                 }
                 OBJ_MINSERT => {
                     let data = entities::read_minsert(&mut reader, self.obj_reader.version());
@@ -4529,7 +4551,7 @@ impl DwgDocumentBuilder {
                     e.column_spacing = data.column_spacing;
                     e.row_spacing = data.row_spacing;
                     e.mark_as_minsert();
-                    let _ = document.add_entity(EntityType::Insert(e));
+                    document.push_entity(EntityType::Insert(e));
                 }
                 OBJ_TABLE => {
                     // ACAD_TABLE is INSERT-derived: the insert base positions the
@@ -4584,7 +4606,7 @@ impl DwgDocumentBuilder {
                     e.legacy_border_colors = data.legacy_border_colors;
                     e.legacy_border_line_weights = data.legacy_border_line_weights;
                     e.legacy_border_visibility = data.legacy_border_visibility;
-                    let _ = document.add_entity(EntityType::Table(Box::new(e)));
+                    document.push_entity(EntityType::Table(Box::new(e)));
                 }
                 OBJ_LWPOLYLINE => {
                     let data = entities::read_lwpolyline(&mut reader, self.obj_reader.version());
@@ -4607,7 +4629,7 @@ impl DwgDocumentBuilder {
                     e.normal = data.normal;
                     e.is_closed = (data.flag & 0x200) != 0;
                     e.plinegen = (data.flag & 0x100) != 0;
-                    let _ = document.add_entity(EntityType::LwPolyline(e));
+                    document.push_entity(EntityType::LwPolyline(e));
                 }
                 OBJ_SPLINE => {
                     let data = entities::read_spline(
@@ -4634,7 +4656,7 @@ impl DwgDocumentBuilder {
                     e.cv_frame_visible = data.flags1 & 2 != 0;
                     e.dwg_flags1 = data.flags1;
                     e.dwg_scenario = Some(data.scenario);
-                    let _ = document.add_entity(EntityType::Spline(e));
+                    document.push_entity(EntityType::Spline(e));
                 }
                 OBJ_HELIX => {
                     // HELIX = full spline record + helix parameters.
@@ -4673,7 +4695,7 @@ impl DwgDocumentBuilder {
                     e.turn_height = reader.read_bit_double();
                     e.handedness = reader.read_bit();
                     e.constraint = crate::entities::HelixConstraint::from_code(reader.read_byte());
-                    let _ = document.add_entity(EntityType::Helix(Box::new(e)));
+                    document.push_entity(EntityType::Helix(Box::new(e)));
                 }
                 OBJ_TEXT => {
                     let data = entities::read_text(&mut reader, self.obj_reader.version());
@@ -4697,12 +4719,9 @@ impl DwgDocumentBuilder {
                         _ => TextVerticalAlignment::Baseline,
                     };
                     // Only set alignment_point when alignment mode actually uses it
-                    e.alignment_point =
-                        if data.horizontal_alignment != 0 || data.vertical_alignment != 0 {
-                            Some(data.alignment_point)
-                        } else {
-                            None
-                        };
+                    e.alignment_point = (data.horizontal_alignment != 0
+                        || data.vertical_alignment != 0)
+                        .then_some(data.alignment_point);
                     e.rotation = data.rotation;
                     e.oblique_angle = data.oblique_angle;
                     e.width_factor = data.width_factor;
@@ -4710,7 +4729,7 @@ impl DwgDocumentBuilder {
                     e.style = maps.style_name(data.style_handle);
                     e.thickness = data.thickness;
                     e.generation_flags = data.generation;
-                    let _ = document.add_entity(EntityType::Text(e));
+                    document.push_entity(EntityType::Text(e));
                 }
                 OBJ_MTEXT => {
                     let data = entities::read_mtext(
@@ -4719,7 +4738,7 @@ impl DwgDocumentBuilder {
                         self.obj_reader.dxf_version(),
                     );
                     let e = mtext_from_data(data, entity_common, &maps);
-                    let _ = document.add_entity(EntityType::MText(Box::new(e)));
+                    document.push_entity(EntityType::MText(Box::new(e)));
                 }
                 OBJ_LEADER => {
                     let data = entities::read_leader(
@@ -4767,7 +4786,7 @@ impl DwgDocumentBuilder {
                     } else {
                         e.derived_hookline_enabled()
                     };
-                    let _ = document.add_entity(EntityType::Leader(e));
+                    document.push_entity(EntityType::Leader(e));
                 }
                 OBJ_TOLERANCE => {
                     let data = entities::read_tolerance(&mut reader, self.obj_reader.version());
@@ -4782,7 +4801,7 @@ impl DwgDocumentBuilder {
                     e.dwg_unknown_short = data.unknown_short;
                     e.text_height = data.text_height;
                     e.dimension_gap = data.dimgap;
-                    let _ = document.add_entity(EntityType::Tolerance(e));
+                    document.push_entity(EntityType::Tolerance(e));
                 }
 
                 // ── Complex entities ───────────────────────────────
@@ -4866,7 +4885,7 @@ impl DwgDocumentBuilder {
                             }
                         }
                     }
-                    let _ = document.add_entity(EntityType::Hatch(Box::new(e)));
+                    document.push_entity(EntityType::Hatch(Box::new(e)));
                 }
                 OBJ_VIEWPORT => {
                     let data = entities::read_viewport(
@@ -4952,7 +4971,7 @@ impl DwgDocumentBuilder {
                         if self.obj_reader.version()
                             == crate::io::dwg::dwg_version::DwgVersion::AC15
                         {
-                            let _ = reader.read_handle();
+                            reader.read_handle();
                         }
                         let ucs = reader.read_handle();
                         if ucs != 0 {
@@ -4981,7 +5000,7 @@ impl DwgDocumentBuilder {
                             e.sun_handle = Handle::new(sun);
                         }
                     }
-                    let _ = document.add_entity(EntityType::Viewport(Box::new(e)));
+                    document.push_entity(EntityType::Viewport(Box::new(e)));
                 }
                 OBJ_POLYLINE_2D => {
                     let data = entities::read_polyline2d(&mut reader, self.obj_reader.version());
@@ -5030,8 +5049,8 @@ impl DwgDocumentBuilder {
                     dim.base.definition_point = data.definition_point;
                     dim.rotation = data.rotation;
                     dim.ext_line_rotation = data.ext_line_rotation;
-                    let _ = document
-                        .add_entity(EntityType::Dimension(Box::new(Dimension::Linear(dim))));
+                    document
+                        .push_entity(EntityType::Dimension(Box::new(Dimension::Linear(dim))));
                 }
                 OBJ_DIMENSION_ALIGNED => {
                     let data = entities::read_dimension_aligned(
@@ -5045,8 +5064,8 @@ impl DwgDocumentBuilder {
                     dim.definition_point = data.definition_point;
                     dim.base.definition_point = data.definition_point;
                     dim.ext_line_rotation = data.ext_line_rotation;
-                    let _ = document
-                        .add_entity(EntityType::Dimension(Box::new(Dimension::Aligned(dim))));
+                    document
+                        .push_entity(EntityType::Dimension(Box::new(Dimension::Aligned(dim))));
                 }
                 OBJ_DIMENSION_RADIUS => {
                     let data = entities::read_dimension_radius(
@@ -5059,8 +5078,8 @@ impl DwgDocumentBuilder {
                     map_dimension_common(&mut dim.base, &data.common, &maps);
                     dim.base.definition_point = data.definition_point;
                     dim.leader_length = data.leader_length;
-                    let _ = document
-                        .add_entity(EntityType::Dimension(Box::new(Dimension::Radius(dim))));
+                    document
+                        .push_entity(EntityType::Dimension(Box::new(Dimension::Radius(dim))));
                 }
                 OBJ_DIMENSION_DIAMETER => {
                     let data = entities::read_dimension_diameter(
@@ -5073,8 +5092,8 @@ impl DwgDocumentBuilder {
                     map_dimension_common(&mut dim.base, &data.common, &maps);
                     dim.base.definition_point = data.definition_point;
                     dim.leader_length = data.leader_length;
-                    let _ = document
-                        .add_entity(EntityType::Dimension(Box::new(Dimension::Diameter(dim))));
+                    document
+                        .push_entity(EntityType::Dimension(Box::new(Dimension::Diameter(dim))));
                 }
                 OBJ_DIMENSION_ANG_2LN => {
                     let data = entities::read_dimension_angular_2ln(
@@ -5092,8 +5111,8 @@ impl DwgDocumentBuilder {
                     dim.angle_vertex = data.angle_vertex;
                     dim.definition_point = data.definition_point;
                     dim.base.definition_point = data.definition_point;
-                    let _ = document
-                        .add_entity(EntityType::Dimension(Box::new(Dimension::Angular2Ln(dim))));
+                    document
+                        .push_entity(EntityType::Dimension(Box::new(Dimension::Angular2Ln(dim))));
                 }
                 OBJ_DIMENSION_ANG_3PT => {
                     let data = entities::read_dimension_angular_3pt(
@@ -5109,8 +5128,8 @@ impl DwgDocumentBuilder {
                     dim.angle_vertex = data.angle_vertex;
                     dim.definition_point = data.definition_point;
                     dim.base.definition_point = data.definition_point;
-                    let _ = document
-                        .add_entity(EntityType::Dimension(Box::new(Dimension::Angular3Pt(dim))));
+                    document
+                        .push_entity(EntityType::Dimension(Box::new(Dimension::Angular3Pt(dim))));
                 }
                 OBJ_DIMENSION_ORDINATE => {
                     let data = entities::read_dimension_ordinate(
@@ -5128,8 +5147,8 @@ impl DwgDocumentBuilder {
                     dim.definition_point = data.definition_point;
                     dim.base.definition_point = data.definition_point;
                     dim.refresh_measurement();
-                    let _ = document
-                        .add_entity(EntityType::Dimension(Box::new(Dimension::Ordinate(dim))));
+                    document
+                        .push_entity(EntityType::Dimension(Box::new(Dimension::Ordinate(dim))));
                 }
                 OBJ_ARC_DIMENSION => {
                     let data = entities::read_dimension_arc(
@@ -5151,8 +5170,7 @@ impl DwgDocumentBuilder {
                     dim.has_leader = data.has_leader;
                     dim.first_leader_point = data.first_leader_point;
                     dim.second_leader_point = data.second_leader_point;
-                    let _ =
-                        document.add_entity(EntityType::Dimension(Box::new(Dimension::Arc(dim))));
+                    document.push_entity(EntityType::Dimension(Box::new(Dimension::Arc(dim))));
                 }
                 OBJ_LARGE_RADIAL_DIMENSION => {
                     let data = entities::read_dimension_large_radial(
@@ -5169,8 +5187,8 @@ impl DwgDocumentBuilder {
                     dim.jog_angle = data.jog_angle;
                     dim.override_center = data.override_center;
                     dim.jog_point = data.jog_point;
-                    let _ = document
-                        .add_entity(EntityType::Dimension(Box::new(Dimension::LargeRadial(dim))));
+                    document
+                        .push_entity(EntityType::Dimension(Box::new(Dimension::LargeRadial(dim))));
                 }
 
                 OBJ_MLINE => {
@@ -5229,7 +5247,7 @@ impl DwgDocumentBuilder {
                             mv
                         })
                         .collect();
-                    let _ = document.add_entity(EntityType::MLine(e));
+                    document.push_entity(EntityType::MLine(e));
                 }
 
                 OBJ_POLYLINE_PFACE => {
@@ -5282,7 +5300,7 @@ impl DwgDocumentBuilder {
                         })
                         .collect();
                     e.override_option = data.override_option;
-                    let _ = document.add_entity(EntityType::Mesh(e));
+                    document.push_entity(EntityType::Mesh(e));
                 }
 
                 OBJ_MULTILEADER => {
@@ -5295,11 +5313,8 @@ impl DwgDocumentBuilder {
                     e.common = entity_common;
                     e.dwg_version = data.dwg_version;
                     e.context = data.context;
-                    e.style_handle = if data.style_handle != 0 {
-                        Some(Handle::from(data.style_handle))
-                    } else {
-                        None
-                    };
+                    e.style_handle =
+                        (data.style_handle != 0).then(|| Handle::from(data.style_handle));
                     // Retain (not truncate) so flag bits the enum doesn't name
                     // are preserved for a lossless re-write.
                     e.property_override_flags = MultiLeaderPropertyOverrideFlags::from_bits_retain(
@@ -5307,38 +5322,26 @@ impl DwgDocumentBuilder {
                     );
                     e.path_type = MultiLeaderPathType::from(data.path_type);
                     e.line_color = data.line_color;
-                    e.line_type_handle = if data.line_type_handle != 0 {
-                        Some(Handle::from(data.line_type_handle))
-                    } else {
-                        None
-                    };
+                    e.line_type_handle =
+                        (data.line_type_handle != 0).then(|| Handle::from(data.line_type_handle));
                     e.line_weight = LineWeight::from_value(data.line_weight as i16);
                     e.enable_landing = data.enable_landing;
                     e.enable_dogleg = data.enable_dogleg;
                     e.dogleg_length = data.dogleg_length;
-                    e.arrowhead_handle = if data.arrowhead_handle != 0 {
-                        Some(Handle::from(data.arrowhead_handle))
-                    } else {
-                        None
-                    };
+                    e.arrowhead_handle =
+                        (data.arrowhead_handle != 0).then(|| Handle::from(data.arrowhead_handle));
                     e.arrowhead_size = data.arrowhead_size;
                     e.content_type = LeaderContentType::from(data.content_type);
-                    e.text_style_handle = if data.text_style_handle != 0 {
-                        Some(Handle::from(data.text_style_handle))
-                    } else {
-                        None
-                    };
+                    e.text_style_handle =
+                        (data.text_style_handle != 0).then(|| Handle::from(data.text_style_handle));
                     e.text_left_attachment = TextAttachmentType::from(data.text_left_attachment);
                     e.text_right_attachment = TextAttachmentType::from(data.text_right_attachment);
                     e.text_angle_type = TextAngleType::from(data.text_angle_type);
                     e.text_alignment = TextAlignmentType::from(data.text_alignment);
                     e.text_color = data.text_color;
                     e.text_frame = data.text_frame;
-                    e.block_content_handle = if data.block_content_handle != 0 {
-                        Some(Handle::from(data.block_content_handle))
-                    } else {
-                        None
-                    };
+                    e.block_content_handle = (data.block_content_handle != 0)
+                        .then(|| Handle::from(data.block_content_handle));
                     e.block_content_color = data.block_content_color;
                     e.block_scale = data.block_scale;
                     e.block_rotation = data.block_rotation;
@@ -5358,7 +5361,7 @@ impl DwgDocumentBuilder {
                         TextAttachmentType::from(data.text_bottom_attachment);
                     e.text_top_attachment = TextAttachmentType::from(data.text_top_attachment);
                     e.extend_leader_to_text = data.extend_leader_to_text;
-                    let _ = document.add_entity(EntityType::MultiLeader(Box::new(e)));
+                    document.push_entity(EntityType::MultiLeader(Box::new(e)));
                 }
 
                 // ── Attribute entities ─────────────────────────────
@@ -5420,7 +5423,7 @@ impl DwgDocumentBuilder {
                     e.embedded_mtext = data.embedded_mtext.map(|mtext| {
                         Box::new(mtext_from_data(mtext, EntityCommon::default(), &maps))
                     });
-                    let _ = document.add_entity(EntityType::AttributeDefinition(e));
+                    document.push_entity(EntityType::AttributeDefinition(e));
                 }
                 OBJ_ATTRIB => {
                     let data = entities::read_attribute_entity(
@@ -5500,13 +5503,13 @@ impl DwgDocumentBuilder {
                     let name = reader.read_variable_text();
                     let mut b = crate::entities::Block::new(name, crate::types::Vector3::ZERO);
                     b.common = entity_common;
-                    let _ = document.add_entity(EntityType::Block(b));
+                    document.push_entity(EntityType::Block(b));
                 }
                 OBJ_ENDBLK => {
                     // ENDBLK marks the end of a block definition.
                     let mut be = crate::entities::BlockEnd::new();
                     be.common = entity_common;
-                    let _ = document.add_entity(EntityType::BlockEnd(be));
+                    document.push_entity(EntityType::BlockEnd(be));
                 }
                 OBJ_SEQEND => {
                     // SEQEND terminates a polyline vertex or INSERT
@@ -5595,7 +5598,7 @@ impl DwgDocumentBuilder {
                         e.definition_handle = Handle::from(data.definition_handle);
                     }
                     e.clip_boundary_vertices = data.clip_boundary_vertices;
-                    let _ = document.add_entity(EntityType::Underlay(e));
+                    document.push_entity(EntityType::Underlay(e));
                 }
 
                 // ── Raster image / Wipeout ─────────────────────────
@@ -5635,7 +5638,7 @@ impl DwgDocumentBuilder {
                     if data.reactor_handle != 0 {
                         e.definition_reactor_handle = Some(Handle::from(data.reactor_handle));
                     }
-                    let _ = document.add_entity(EntityType::RasterImage(e));
+                    document.push_entity(EntityType::RasterImage(e));
                 }
                 OBJ_WIPEOUT => {
                     let data = entities::read_wipeout(&mut reader, self.obj_reader.version());
@@ -5668,7 +5671,7 @@ impl DwgDocumentBuilder {
                     if data.reactor_handle != 0 {
                         e.definition_reactor_handle = Some(Handle::from(data.reactor_handle));
                     }
-                    let _ = document.add_entity(EntityType::Wipeout(e));
+                    document.push_entity(EntityType::Wipeout(e));
                 }
 
                 // ── OLE2 Frame ──────────────────────────────────────
@@ -5687,7 +5690,7 @@ impl DwgDocumentBuilder {
                     // names it.
                     e.source_application =
                         crate::entities::ole_user_type(&e.encoded_payload()).unwrap_or_default();
-                    let _ = document.add_entity(EntityType::Ole2Frame(Box::new(e)));
+                    document.push_entity(EntityType::Ole2Frame(Box::new(e)));
                 }
 
                 // ── Polygon mesh (POLYLINE with mesh flag) ──────────
@@ -5760,7 +5763,7 @@ impl DwgDocumentBuilder {
                             e.history_handle = Some(Handle::new(h));
                         }
                     }
-                    let _ = document.add_entity(EntityType::Solid3D(e));
+                    document.push_entity(EntityType::Solid3D(e));
                 }
                 OBJ_REGION => {
                     let data = entities::read_acis_entity(
@@ -5801,7 +5804,7 @@ impl DwgDocumentBuilder {
                     };
                     e.wires = data.wires;
                     e.silhouettes = data.silhouettes;
-                    let _ = document.add_entity(EntityType::Region(e));
+                    document.push_entity(EntityType::Region(e));
                 }
                 OBJ_BODY => {
                     let data = entities::read_acis_entity(
@@ -5853,7 +5856,7 @@ impl DwgDocumentBuilder {
                             e.history_handle = Some(Handle::new(h));
                         }
                     }
-                    let _ = document.add_entity(EntityType::Body(e));
+                    document.push_entity(EntityType::Body(e));
                 }
 
                 // ── ACAD_SURFACE family (ACIS-backed) ───────────────
@@ -5902,7 +5905,7 @@ impl DwgDocumentBuilder {
                     e.surface_data = data.surface_data;
                     e.history_handle =
                         (data.history_handle != 0).then(|| Handle::from(data.history_handle));
-                    let _ = document.add_entity(EntityType::Surface(Box::new(e)));
+                    document.push_entity(EntityType::Surface(Box::new(e)));
                 }
 
                 // ── Catch-all ──────────────────────────────────────
@@ -5924,7 +5927,7 @@ impl DwgDocumentBuilder {
                                 value.raw_dwg_handle_bits = reader.get_handle_bits();
                                 value.raw_dwg_version = Some(document.version);
                             }
-                            let _ = document.add_entity(EntityType::Extended(
+                            document.push_entity(EntityType::Extended(
                                 Box::new(ExtendedEntity {
                                     common: entity_common,
                                     data,
@@ -5932,7 +5935,7 @@ impl DwgDocumentBuilder {
                             ));
                         }
                         "mcsDbObjectFormat" => {
-                            let _ = document.add_entity(EntityType::Extended(
+                            document.push_entity(EntityType::Extended(
                                 Box::new(ExtendedEntity {
                                     common: entity_common,
                                     data: ExtendedEntityData::Format(
@@ -5958,7 +5961,7 @@ impl DwgDocumentBuilder {
                                     "BLOCKANGULARCONSTRAINTPARAMETERENTITY",
                                 )
                             {
-                                let _ = document.add_entity(EntityType::Extended(
+                                document.push_entity(EntityType::Extended(
                                     Box::new(ExtendedEntity {
                                         common: entity_common,
                                         data: ExtendedEntityData::DynamicBlock(data),
@@ -5984,7 +5987,7 @@ impl DwgDocumentBuilder {
                                     &mut reader,
                                     entity_common.handle.value(),
                                 );
-                            let _ = document.add_entity(EntityType::Extended(
+                            document.push_entity(EntityType::Extended(
                                 Box::new(ExtendedEntity {
                                     common: entity_common,
                                     data: ExtendedEntityData::RegisteredClass(
@@ -6025,7 +6028,7 @@ impl DwgDocumentBuilder {
                                     &dxf_name,
                                 )
                             {
-                                let _ = document.add_entity(EntityType::Extended(
+                                document.push_entity(EntityType::Extended(
                                     Box::new(ExtendedEntity {
                                         common: entity_common,
                                         data: ExtendedEntityData::DynamicBlock(data),
@@ -6041,7 +6044,7 @@ impl DwgDocumentBuilder {
                             let mut e = decode_section_symbol(&mut reader)
                                 .unwrap_or_else(SectionSymbol::new);
                             e.common = entity_common;
-                            let _ = document.add_entity(EntityType::SectionSymbol(e));
+                            document.push_entity(EntityType::SectionSymbol(e));
                         }
                         // AcDbViewBorder ("DRAWINGVIEW"): the view's paper
                         // rectangle / scale, and — as the first object-specific
@@ -6068,7 +6071,7 @@ impl DwgDocumentBuilder {
                                 reader.read_raw_double(),
                                 reader.read_raw_double(),
                             ];
-                            let _ = document.add_entity(EntityType::ViewBorder(e));
+                            document.push_entity(EntityType::ViewBorder(e));
                         }
                         _ => {
                             // Keep the class's real DXF name (e.g. an AEC
@@ -6098,7 +6101,7 @@ impl DwgDocumentBuilder {
                                 data.raw_dwg_data = Some(reader.raw_merged_data());
                                 data.dwg_source_version = Some(document.version);
                                 data.decode_fields();
-                                let _ = document.add_entity(EntityType::Extended(Box::new(
+                                document.push_entity(EntityType::Extended(Box::new(
                                     ExtendedEntity {
                                         common: entity_common,
                                         data: ExtendedEntityData::Arch(data),
@@ -6111,7 +6114,7 @@ impl DwgDocumentBuilder {
                                 e.dwg_handle_bits = reader.get_handle_bits();
                                 e.raw_dwg_data = Some(reader.raw_merged_data());
                                 e.dwg_source_version = Some(document.version);
-                                let _ = document.add_entity(EntityType::Unknown(e));
+                                document.push_entity(EntityType::Unknown(e));
                             }
                         }
                     }
@@ -6540,28 +6543,19 @@ impl DwgDocumentBuilder {
                     obj.second_segment_angle = data.second_segment_angle;
                     obj.path_type = crate::objects::MultiLeaderPathType::from(data.path_type);
                     obj.line_color = data.line_color;
-                    obj.line_type_handle = if data.line_type_handle != 0 {
-                        Some(Handle::from(data.line_type_handle))
-                    } else {
-                        None
-                    };
+                    obj.line_type_handle =
+                        (data.line_type_handle != 0).then(|| Handle::from(data.line_type_handle));
                     obj.line_weight = LineWeight::from_value(data.line_weight as i16);
                     obj.enable_landing = data.enable_landing;
                     obj.landing_gap = data.landing_gap;
                     obj.enable_dogleg = data.enable_dogleg;
                     obj.landing_distance = data.landing_distance;
-                    obj.arrowhead_handle = if data.arrowhead_handle != 0 {
-                        Some(Handle::from(data.arrowhead_handle))
-                    } else {
-                        None
-                    };
+                    obj.arrowhead_handle =
+                        (data.arrowhead_handle != 0).then(|| Handle::from(data.arrowhead_handle));
                     obj.arrowhead_size = data.arrowhead_size;
                     obj.default_text = data.default_text;
-                    obj.text_style_handle = if data.text_style_handle != 0 {
-                        Some(Handle::from(data.text_style_handle))
-                    } else {
-                        None
-                    };
+                    obj.text_style_handle =
+                        (data.text_style_handle != 0).then(|| Handle::from(data.text_style_handle));
                     obj.text_left_attachment =
                         crate::objects::TextAttachmentType::from(data.text_left_attachment);
                     obj.text_right_attachment =
@@ -6574,11 +6568,8 @@ impl DwgDocumentBuilder {
                     obj.text_frame = data.text_frame;
                     obj.text_always_left = data.text_always_left;
                     obj.align_space = data.align_space;
-                    obj.block_content_handle = if data.block_content_handle != 0 {
-                        Some(Handle::from(data.block_content_handle))
-                    } else {
-                        None
-                    };
+                    obj.block_content_handle = (data.block_content_handle != 0)
+                        .then(|| Handle::from(data.block_content_handle));
                     obj.block_content_color = data.block_content_color;
                     obj.block_content_scale_x = data.block_content_scale_x;
                     obj.block_content_scale_y = data.block_content_scale_y;
@@ -7674,7 +7665,7 @@ impl DwgDocumentBuilder {
                                 let extents_width = reader.read_bit_double();
                                 let extents_height = reader.read_bit_double();
                                 let column_type = reader.read_bit_long();
-                                let columns = if column_type != 0 {
+                                let columns = (column_type != 0).then(|| {
                                     let num_heights = reader.read_bit_long();
                                     let width = reader.read_bit_double();
                                     let gutter = reader.read_bit_double();
@@ -7687,17 +7678,15 @@ impl DwgDocumentBuilder {
                                     } else {
                                         Vec::new()
                                     };
-                                    Some(crate::objects::MTextColumns {
+                                    crate::objects::MTextColumns {
                                         num_heights,
                                         width,
                                         gutter,
                                         auto_height,
                                         flow_reversed,
                                         heights,
-                                    })
-                                } else {
-                                    None
-                                };
+                                    }
+                                });
                                 let scale = reader.read_handle();
                                 Some((
                                     crate::objects::ObjectContextKind::MText(
@@ -7836,7 +7825,7 @@ impl DwgDocumentBuilder {
                                     reader.read_raw_double(),
                                 );
                                 let enable_context = reader.read_bit();
-                                let context_data = if enable_context {
+                                let context_data = enable_context.then(|| {
                                     // The nested object omits its type, handle and
                                     // EED preface, but retains the non-entity common
                                     // tail before AcDbObjectContextData.
@@ -7881,7 +7870,7 @@ impl DwgDocumentBuilder {
                                     let extents_height =
                                         reader.read_bit_double();
                                     let column_type = reader.read_bit_long();
-                                    let columns = if column_type != 0 {
+                                    let columns = (column_type != 0).then(|| {
                                         let num_heights =
                                             reader.read_bit_long();
                                         let width = reader.read_bit_double();
@@ -7898,18 +7887,16 @@ impl DwgDocumentBuilder {
                                             } else {
                                                 Vec::new()
                                             };
-                                        Some(crate::objects::MTextColumns {
+                                        crate::objects::MTextColumns {
                                             num_heights,
                                             width,
                                             gutter,
                                             auto_height,
                                             flow_reversed,
                                             heights,
-                                        })
-                                    } else {
-                                        None
-                                    };
-                                    Some((
+                                        }
+                                    });
+                                    (
                                         embedded_reactor_count,
                                         embedded_no_xdic,
                                         embedded_has_binary_data,
@@ -7927,10 +7914,8 @@ impl DwgDocumentBuilder {
                                             column_type,
                                             columns,
                                         },
-                                    ))
-                                } else {
-                                    None
-                                };
+                                    )
+                                });
                                 let scale = reader.read_handle();
                                 let context = context_data.map(
                                     |(
@@ -8121,7 +8106,7 @@ impl DwgDocumentBuilder {
                             | "ACDB_ANGDIMOBJECTCONTEXTDATA_CLASS"
                             | "ACDB_DMDIMOBJECTCONTEXTDATA_CLASS"
                             | "ACDB_RADIMOBJECTCONTEXTDATA_CLASS"
-                            | "ACDB_RADIMLGOBJECTCONTEXTDATA_CLASS"
+                            | "ACDB_RADIMLRGOBJECTCONTEXTDATA_CLASS" | "ACDB_RADIMLGOBJECTCONTEXTDATA_CLASS"
                             | "ACDB_ORDDIMOBJECTCONTEXTDATA_CLASS" => {
                                 let class_version = reader.read_bit_short();
                                 let has_file_to_extension_dictionary =
@@ -8170,8 +8155,9 @@ impl DwgDocumentBuilder {
                                     "ACDB_RADIMOBJECTCONTEXTDATA_CLASS" => {
                                         crate::objects::DimSubtype::Radial { first_arc_pt: p3() }
                                     }
-                                    "ACDB_RADIMLGOBJECTCONTEXTDATA_CLASS" => {
+                                    "ACDB_RADIMLRGOBJECTCONTEXTDATA_CLASS" | "ACDB_RADIMLGOBJECTCONTEXTDATA_CLASS" => {
                                         crate::objects::DimSubtype::RadialLarge {
+                                            first_arc_pt: p3(),
                                             ovr_center: p3(),
                                             jog_point: p3(),
                                         }
@@ -8707,6 +8693,44 @@ mod tests {
                 [0.0, 0.0, 1.0, 0.0],
                 [0.0, 0.0, 0.0, 1.0],
             ]
+        );
+    }
+
+    /// Every read runs these checks, so their time grows with the drawing,
+    /// not with layers times entities.
+    #[test]
+    fn layer_reference_checks_stay_quick_with_many_layers() {
+        use crate::entities::{EntityType, Line};
+        use crate::tables::Layer;
+        let time = |layers: u64| {
+            let mut document = CadDocument::new();
+            let mut last = (Handle::NULL, String::new());
+            for number in 0..layers {
+                let mut layer = Layer::new(format!("L{number}"));
+                layer.handle = Handle::new(0x10_0000 + number);
+                last = (layer.handle, layer.name.clone());
+                document.layers.add(layer).unwrap();
+            }
+            for _ in 0..20_000 {
+                let mut line = Line::from_coords(0.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+                line.common.layer = last.1.clone();
+                let handle = document.add_entity(EntityType::Line(line)).unwrap();
+                document
+                    .get_entity_mut(handle)
+                    .unwrap()
+                    .common_mut()
+                    .layer_handle = Some(last.0);
+            }
+            let started = std::time::Instant::now();
+            let mut diagnostics = Vec::new();
+            source_state_diagnostics(&document, &mut diagnostics);
+            assert!(diagnostics.is_empty(), "{diagnostics:?}");
+            started.elapsed()
+        };
+        let (few, many) = (time(1), time(5_000));
+        assert!(
+            many < few * 8 + std::time::Duration::from_millis(100),
+            "1 layer: {few:?}, 5000 layers: {many:?}"
         );
     }
 

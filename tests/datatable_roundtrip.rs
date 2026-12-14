@@ -105,6 +105,7 @@ fn reads_native_autocad_datatable_in_both_formats() {
 #[test]
 fn edited_native_datatable_survives_dwg_and_both_dxf_encodings() {
     let mut document = native_document(true);
+    #[expect(clippy::iter_over_hash_type, reason = "each value is changed on its own")]
     for object in document.objects.values_mut() {
         if let ObjectType::ClassObject(ClassObject {
             data: ClassObjectData::DataTable(table),
@@ -214,8 +215,8 @@ fn writers_reject_unsupported_cells_and_inconsistent_row_counts() {
         document
             .objects
             .insert(object.handle, ObjectType::ClassObject(object));
-        assert!(DwgWriter::write_to_vec(&document).is_err());
-        assert!(DxfWriter::new(&document).write_to_vec().is_err());
+        DwgWriter::write_to_vec(&document).unwrap_err();
+        DxfWriter::new(&document).write_to_vec().unwrap_err();
     }
 }
 

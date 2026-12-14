@@ -524,7 +524,7 @@ fn write_operation(w: &mut DwgMergedWriter, operation: &TinOperation, guid: [u8;
 /// `rebuilt` writes the
 /// definitions' operation flags the way the application records them
 /// after the rebuild it runs on an edit (see [`write_operation`]).
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one argument per field of the record it writes")]
 pub(super) fn write_surface(doc: &mut CadDocument, common: EntityCommon, name: &str, description: &str, definitions: &[TinDefinition], auto_rebuild: bool, tin: &Triangulation, hidden: &[bool], snapshot: Option<(&Triangulation, &[bool])>, style: u64, rebuilt: bool) -> Result<Handle, DxfError> {
     let byte = |w: &mut DwgMergedWriter, v: u8| bits(w, &format!("{v:08b}"));
     let seed = common.handle.value() ^ tin.vertices.len() as u64;
@@ -667,6 +667,7 @@ pub(super) fn with_source_geometry(doc: &CadDocument, definitions: &[TinDefiniti
                     let numbers = object(doc, Handle::new(d.sources[0])).map(|g| g.point_group_numbers()).ok_or_else(|| invalid("a point group source is not a point group"))?;
                     d.operation = TinOperation::AddPoints(numbers.iter().filter_map(|n| points.iter().find(|p| p.number == *n)).map(|p| p.position).collect());
                 }
+                // Civil 3D 2027 adds linked sources in the listed order (acadrust#979).
                 TinOperation::Breaklines(_, l) | TinOperation::Contours(l) | TinOperation::Boundary { lines: l, .. } => {
                     for h in &d.sources {
                         l.polylines.push(shape(*h, l.mid_ordinate)?);
@@ -1100,7 +1101,7 @@ pub(super) fn rebuild(doc: &CadDocument, definitions: &[TinDefinition], crossing
     let snapshots: Vec<usize> = definitions.iter().enumerate().filter(|(_, d)| matches!(d.operation, TinOperation::Kind40(_))).map(|(i, _)| i).collect();
     let snapshot = match snapshots.as_slice() {
         [] => None,
-        [k] => Some(built(&resolved[..*k]).map_err(|_| invalid("a snapshot needs a surface of three or more points before it"))?),
+        [k] => Some(built(&resolved[..*k]).map_err(|_about_the_whole_surface| invalid("a snapshot needs a surface of three or more points before it"))?),
         _ => return Err(invalid("a surface holds one snapshot")),
     };
     Ok((tin, hidden, snapshot))
@@ -1540,13 +1541,13 @@ pub(super) mod tests {
     fn surfaces_round_trip() {
         let mut doc = drawing();
         let pts = [Vector3::new(0.0, 0.0, 0.0), Vector3::new(10.0, 0.0, 1.0), Vector3::new(0.0, 10.0, 2.0)];
-        assert!(add_tin_surface(&mut doc, "S", &pts[..2], None).is_err());
-        assert!(add_tin_surface(&mut doc, "S", &[pts[0], pts[1], Vector3::new(0.0, 0.0, 5.0)], None).is_err());
+        add_tin_surface(&mut doc, "S", &pts[..2], None).unwrap_err();
+        add_tin_surface(&mut doc, "S", &[pts[0], pts[1], Vector3::new(0.0, 0.0, 5.0)], None).unwrap_err();
         let h = add_tin_surface(&mut doc, "S", &pts, None).unwrap();
         let path = std::env::temp_dir().join(format!("civil-tin-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let Some(crate::entities::EntityType::Extended(x)) = back.get_entity(h) else { panic!() };
         let crate::entities::ExtendedEntityData::Arch(a) = &x.data else { panic!() };
         let tin = a.tin_surface().unwrap();
@@ -1574,7 +1575,7 @@ pub(super) mod tests {
         let path = std::env::temp_dir().join(format!("civil-tin-props-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let a = read(&back, h);
         assert_eq!(a.surface_name().as_deref(), Some("EG"));
         assert_eq!(a.decode().strings[3], "Existing ground");
@@ -1605,7 +1606,7 @@ pub(super) mod tests {
         let path = std::env::temp_dir().join(format!("civil-tin-new-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let style = default_style(&back).unwrap();
         let o = object(&back, Handle::new(style)).unwrap();
         assert_eq!(o.dxf_name, "AECC_SURFACE_STYLE");
@@ -1623,7 +1624,7 @@ pub(super) mod tests {
         let lines = |pl: Vec<Vector3>| TinLines { objects: 0, polylines: vec![pl], mid_ordinate: 1.0, maximum_distance: 0.0, weeding_distance: 0.0, weeding_angle: 0.0 };
         let def = |operation, texts: &[&str]| TinDefinition { operation, id: [0; 16], texts: texts.iter().map(|t| t.to_string()).collect(), sources: Vec::new() };
         let (a, b) = (Vector3::new(10.0, 40.0, 30.0), Vector3::new(90.0, 55.0, 30.0));
-        let defs = vec![
+        let mut defs = vec![
             def(TinOperation::AddPoints(grid), &[]),
             def(TinOperation::Breaklines(TinBreaklineType::Standard, lines(vec![a, b])), &["B1"]),
             def(TinOperation::Boundary { boundary_type: TinBoundaryType::Hide, non_destructive: false, lines: lines(vec![Vector3::new(70.0, -5.0, 0.0), Vector3::new(105.0, -5.0, 0.0), Vector3::new(105.0, 30.0, 0.0), Vector3::new(70.0, 30.0, 0.0), Vector3::new(70.0, -5.0, 0.0)]) }, &["H1"]),
@@ -1631,15 +1632,14 @@ pub(super) mod tests {
             def(TinOperation::Raise(2.0), &[]),
         ];
         // A caller's id is kept; an all-zero one gets a new id.
-        let mut defs = defs;
         defs[0].id = [7; 16];
         // Texts must match the kinds.
-        assert!(add_tin_surface_with(&mut doc, "S", &defs[1..2].iter().map(|d| TinDefinition { texts: Vec::new(), ..d.clone() }).collect::<Vec<_>>(), false, None).is_err());
+        add_tin_surface_with(&mut doc, "S", &defs[1..2].iter().map(|d| TinDefinition { texts: Vec::new(), ..d.clone() }).collect::<Vec<_>>(), false, None).unwrap_err();
         let h = add_tin_surface_with(&mut doc, "S", &defs, true, None).unwrap();
         let path = std::env::temp_dir().join(format!("civil-tin-defs-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let Some(crate::entities::EntityType::Extended(x)) = back.get_entity(h) else { panic!() };
         let crate::entities::ExtendedEntityData::Arch(r) = &x.data else { panic!() };
         let (read, auto) = r.tin_definitions().unwrap();
@@ -1666,7 +1666,7 @@ pub(super) mod tests {
         let def = |operation| TinDefinition { operation, id: [0; 16], texts: Vec::new(), sources: Vec::new() };
         let grid: Vec<Vector3> = (0..3).flat_map(|i| (0..3).map(move |j| Vector3::new(i as f64 * 10.0, j as f64 * 10.0, 5.0))).collect();
         let defs = [def(TinOperation::AddPoints(grid)), def(TinOperation::Kind40(0)), def(TinOperation::Raise(2.0))];
-        assert!(add_tin_surface_with(&mut doc, "T", &[defs[0].clone(), defs[1].clone(), defs[1].clone()], false, None).is_err());
+        add_tin_surface_with(&mut doc, "T", &[defs[0].clone(), defs[1].clone(), defs[1].clone()], false, None).unwrap_err();
         let h = add_tin_surface_with(&mut doc, "S", &defs, false, None).unwrap();
         let Some(crate::entities::EntityType::Extended(x)) = doc.get_entity(h) else { panic!() };
         let crate::entities::ExtendedEntityData::Arch(a) = &x.data else { panic!() };
@@ -1724,7 +1724,7 @@ pub(super) mod tests {
         let path = std::env::temp_dir().join(format!("civil-tin-empty-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         for (handle, snapshot) in [(h, false), (hs, true)] {
             let Some(crate::entities::EntityType::Extended(x)) = back.get_entity(handle) else { panic!() };
             let crate::entities::ExtendedEntityData::Arch(a) = &x.data else { panic!() };
@@ -1748,7 +1748,7 @@ pub(super) mod tests {
         let path = std::env::temp_dir().join(format!("civil-tin-{tag}-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let Some(crate::entities::EntityType::Extended(x)) = back.get_entity(h) else { panic!() };
         let crate::entities::ExtendedEntityData::Arch(a) = &x.data else { panic!() };
         (a.tin_surface().unwrap(), a.tin_snapshot())

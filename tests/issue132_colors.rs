@@ -92,11 +92,8 @@ fn nested_document(version: DxfVersion) -> CadDocument {
             attribute.common.color_name = Some(format!("BOOK132$COLOR{index}"));
             // The first definition should be reused. Later stale references
             // must be replaced with definitions matching their name and method.
-            attribute.common.color_book_handle = if index == 0 || explicit_handles {
-                Some(existing)
-            } else {
-                None
-            };
+            attribute.common.color_book_handle =
+                (index == 0 || explicit_handles).then_some(existing);
             insert.attributes.push(attribute);
         }
         document.add_entity(EntityType::Insert(insert)).unwrap();
@@ -131,7 +128,7 @@ fn assert_attributes(document: &CadDocument) {
                 .color_book_handle
                 .expect("attribute has a color reference");
             assert!(!handle.is_null());
-            let ObjectType::BookColor(definition) = document.objects.get(&handle).unwrap() else {
+            let ObjectType::BookColor(definition) = &document.objects[&handle] else {
                 panic!("DBCOLOR expected");
             };
             assert_eq!(definition.color, color);
@@ -282,7 +279,7 @@ fn standalone_book_color_definitions_preserve_every_color_method() {
             .collect();
         let restored = dwg(&source);
         for (handle, &color) in handles.iter().zip(&colors) {
-            let ObjectType::BookColor(definition) = restored.objects.get(handle).unwrap() else {
+            let ObjectType::BookColor(definition) = &restored.objects[handle] else {
                 panic!("DBCOLOR expected");
             };
             assert_eq!(definition.color, color, "{version:?}");

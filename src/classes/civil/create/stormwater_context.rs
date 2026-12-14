@@ -1022,7 +1022,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("sw_ctx_{tag}_{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         back
     }
 
@@ -1176,7 +1176,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("sw_ctx_v1_{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         let ctx = stormwater_model_context(&back, pond).expect("dictionary missing");
         assert_eq!(ctx.extension_dictionary, xdict);
         assert!(ctx.components.is_empty());
@@ -1254,19 +1254,19 @@ mod tests {
     fn refuses_missing_dictionary_and_unknown_inputs() {
         let mut doc = drawing();
         let pond = super::super::stormwater::add_pond(&mut doc, Vector3::new(0.0, 0.0, 0.0), &outline(0.0), None, None).unwrap();
-        assert!(add_identity_component(&mut doc, pond, "x").is_err());
-        assert!(add_basic_analysis_parameters(&mut doc, pond).is_err());
-        assert!(add_outlet_details(&mut doc, pond).is_err());
-        assert!(add_connection_component(&mut doc, pond, None).is_err());
-        assert!(add_drainage_connector(&mut doc, pond).is_err());
+        add_identity_component(&mut doc, pond, "x").unwrap_err();
+        add_basic_analysis_parameters(&mut doc, pond).unwrap_err();
+        add_outlet_details(&mut doc, pond).unwrap_err();
+        add_connection_component(&mut doc, pond, None).unwrap_err();
+        add_drainage_connector(&mut doc, pond).unwrap_err();
         attach_extension_dictionary(&mut doc, pond).unwrap();
         assert!(attach_extension_dictionary(&mut doc, pond).is_err(), "one dictionary only");
         let channel = super::super::stormwater::add_channel(&mut doc, Vector3::new(0.0, 0.0, 0.0), &outline(0.0), None, None).unwrap();
         attach_extension_dictionary(&mut doc, channel).unwrap();
         assert!(add_basic_analysis_parameters(&mut doc, channel).is_err(), "channel has no recorded basics form");
-        assert!(attach_component_versions(&mut doc, &["AeccDbGrading"]).is_err());
+        attach_component_versions(&mut doc, &["AeccDbGrading"]).unwrap_err();
         // nothing was registered for a refused class list beyond the base
-        assert!(register(&mut doc, "AECC_ENTITY_COMPONENT_VERSIONS").is_ok());
+        register(&mut doc, "AECC_ENTITY_COMPONENT_VERSIONS").unwrap();
     }
 
     /// The captured pond-style payloads (the provenance cited at the

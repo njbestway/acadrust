@@ -27,6 +27,8 @@
 //! Exit codes: 0 converted, 1 conversion failed or nothing to convert
 //! (the report is still written), 2 usage error.
 
+#![expect(clippy::print_stderr, reason = "a command-line program")]
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -157,11 +159,12 @@ fn parse_args() -> Args {
     }
 }
 
+#[expect(clippy::let_underscore_must_use, reason = "progress lines are best effort")]
 fn progress(enabled: bool, value: f64) {
     if enabled {
         let mut out = std::io::stdout().lock();
-        let _ = writeln!(out, "progress {value:.2}");
-        let _ = out.flush();
+        let _: std::io::Result<()> = writeln!(out, "progress {value:.2}");
+        let _: std::io::Result<()> = out.flush();
     }
 }
 
@@ -306,7 +309,8 @@ fn main() {
                             .unwrap_or_else(|| "unknown panic".to_string());
                         Outcome::Failed(None, format!("converter panicked: {message}"))
                     });
-            let _ = send.send(outcome);
+            #[expect(clippy::let_underscore_must_use, reason = "the receiver stops listening at its timeout")]
+            let _: Result<(), mpsc::SendError<Outcome>> = send.send(outcome);
         })
         .expect("spawn converter thread");
 

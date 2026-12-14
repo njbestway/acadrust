@@ -10,9 +10,10 @@ use crate::objects::{AssociativeData, ObjectType};
 use crate::types::Handle;
 use crate::CadDocument;
 
-/// Arch entities whose anchor depends on `host`.
+/// Arch entities whose anchor depends on `host`, lowest handle first.
 pub fn entities_anchored_to(document: &CadDocument, host: Handle) -> Vec<Handle> {
     let mut anchored = Vec::new();
+    #[expect(clippy::iter_over_hash_type, reason = "the result is sorted")]
     for object in document.objects.values() {
         let ObjectType::Associative(value) = object else {
             continue;
@@ -32,6 +33,7 @@ pub fn entities_anchored_to(document: &CadDocument, host: Handle) -> Vec<Handle>
         }
         anchored.push(entity);
     }
+    #[expect(clippy::iter_over_hash_type, reason = "the result is sorted")]
     for object in document.objects.values() {
         let ObjectType::Arch(value) = object else {
             continue;
@@ -51,6 +53,7 @@ pub fn entities_anchored_to(document: &CadDocument, host: Handle) -> Vec<Handle>
         }
         anchored.push(entity);
     }
+    anchored.sort_unstable();
     anchored
 }
 
@@ -92,13 +95,13 @@ fn anchor_points_at(object: &crate::classes::arch::ArchObject, host: Handle) -> 
     false
 }
 
-/// Non-graphical objects whose owner chain ends at `root`.
-pub fn objects_owned_by(document: &CadDocument, root: Handle) -> Vec<Handle> {
+/// Non-graphical objects whose owner chain reaches a handle `is_root` accepts.
+pub fn objects_owned_by(document: &CadDocument, is_root: impl Fn(Handle) -> bool) -> Vec<Handle> {
     document
         .objects
         .keys()
         .copied()
-        .filter(|handle| owned_by(document, *handle, root))
+        .filter(|handle| owned_by(document, *handle, &is_root))
         .collect()
 }
 
@@ -124,12 +127,12 @@ fn owning_entity(document: &CadDocument, mut handle: Handle) -> Option<Handle> {
     None
 }
 
-fn owned_by(document: &CadDocument, mut handle: Handle, root: Handle) -> bool {
+fn owned_by(document: &CadDocument, mut handle: Handle, is_root: &impl Fn(Handle) -> bool) -> bool {
     for _ in 0..24 {
         let Some(owner) = document.object_owner(handle) else {
             return false;
         };
-        if owner == root {
+        if is_root(owner) {
             return true;
         }
         if owner.is_null() || owner == handle {

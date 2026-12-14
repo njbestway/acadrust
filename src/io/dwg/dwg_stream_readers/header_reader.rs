@@ -303,22 +303,22 @@ fn read_header_fields(r: &mut SectionReader, v: DxfVersion, h: &mut HeaderVariab
     }
 
     // ── Unknown defaults (Common) ──
-    let _ = r.read_bit_double(); // 412148564080.0
-    let _ = r.read_bit_double(); // 1.0
-    let _ = r.read_bit_double(); // 1.0
-    let _ = r.read_bit_double(); // 1.0
+    r.read_bit_double(); // 412148564080.0
+    r.read_bit_double(); // 1.0
+    r.read_bit_double(); // 1.0
+    r.read_bit_double(); // 1.0
 
-    let _ = r.read_variable_text(); // "m"
-    let _ = r.read_variable_text(); // ""
-    let _ = r.read_variable_text(); // ""
-    let _ = r.read_variable_text(); // ""
+    r.read_variable_text(); // "m"
+    r.read_variable_text(); // ""
+    r.read_variable_text(); // ""
+    r.read_variable_text(); // ""
 
-    let _ = r.read_bit_long(); // 24
-    let _ = r.read_bit_long(); // 0
+    r.read_bit_long(); // 24
+    r.read_bit_long(); // 0
 
     // R13-R14 Only: BS unknown
     if r13_14_only(v) {
-        let _ = r.read_bit_short();
+        r.read_bit_short();
     }
 
     // Pre-2004: current viewport header handle
@@ -331,7 +331,7 @@ fn read_header_fields(r: &mut SectionReader, v: DxfVersion, h: &mut HeaderVariab
     h.update_dimensions_while_dragging = r.read_bit();
 
     if r13_14_only(v) {
-        let _ = r.read_bit(); // DIMSAV undocumented
+        r.read_bit(); // DIMSAV undocumented
     }
 
     h.polyline_linetype_generation = r.read_bit();
@@ -347,7 +347,7 @@ fn read_header_fields(r: &mut SectionReader, v: DxfVersion, h: &mut HeaderVariab
     }
 
     if r2004_plus(v) {
-        let _ = r.read_bit(); // undocumented
+        r.read_bit(); // undocumented
     }
 
     h.user_timer = r.read_bit();
@@ -364,7 +364,7 @@ fn read_header_fields(r: &mut SectionReader, v: DxfVersion, h: &mut HeaderVariab
     h.world_view = r.read_bit();
 
     if r13_14_only(v) {
-        let _ = r.read_bit(); // WIREFRAME
+        r.read_bit(); // WIREFRAME
     }
 
     h.show_model_space = r.read_bit();
@@ -407,9 +407,9 @@ fn read_header_fields(r: &mut SectionReader, v: DxfVersion, h: &mut HeaderVariab
     }
 
     if r2004_plus(v) {
-        let _ = r.read_bit_long(); // unknown
-        let _ = r.read_bit_long(); // unknown
-        let _ = r.read_bit_long(); // unknown
+        r.read_bit_long(); // unknown
+        r.read_bit_long(); // unknown
+        r.read_bit_long(); // unknown
     }
 
     h.user_int1 = r.read_bit_short();
@@ -469,9 +469,9 @@ fn read_header_fields(r: &mut SectionReader, v: DxfVersion, h: &mut HeaderVariab
     h.update_date_julian = h.universal_update_date_julian;
 
     if r2004_plus(v) {
-        let _ = r.read_bit_long(); // unknown
-        let _ = r.read_bit_long(); // unknown
-        let _ = r.read_bit_long(); // unknown
+        r.read_bit_long(); // unknown
+        r.read_bit_long(); // unknown
+        r.read_bit_long(); // unknown
     }
 
     let (ted, tems) = r.read_timespan();
@@ -520,7 +520,7 @@ fn read_header_fields(r: &mut SectionReader, v: DxfVersion, h: &mut HeaderVariab
     if r2000_plus(v) {
         h.paper_ucs_ortho_ref = Handle::new(r.read_handle());
         h.paper_ucs_ortho_view = r.read_bit_short();
-        let _ = r.read_handle(); // PUCSBASE
+        r.read_handle(); // PUCSBASE
 
         // Paper space orthographic origins (6 × 3BD)
         for origin in h.paper_ucs_ortho_origins.iter_mut() {
@@ -545,7 +545,7 @@ fn read_header_fields(r: &mut SectionReader, v: DxfVersion, h: &mut HeaderVariab
     if r2000_plus(v) {
         h.ucs_ortho_ref = Handle::new(r.read_handle());
         h.ucs_ortho_view = r.read_bit_short();
-        let _ = r.read_handle(); // UCSBASE
+        r.read_handle(); // UCSBASE
 
         // Model space orthographic origins (6 × 3BD)
         for origin in h.ucs_ortho_origins.iter_mut() {
@@ -747,8 +747,8 @@ fn read_header_fields(r: &mut SectionReader, v: DxfVersion, h: &mut HeaderVariab
 
     // R2000+ dictionaries and flags
     if r2000_plus(v) {
-        let _ = r.read_bit_short(); // TSTACKALIGN
-        let _ = r.read_bit_short(); // TSTACKSIZE
+        r.read_bit_short(); // TSTACKALIGN
+        r.read_bit_short(); // TSTACKSIZE
 
         h.hyperlink_base = r.read_variable_text();
         h.stylesheet = r.read_variable_text();
@@ -768,7 +768,7 @@ fn read_header_fields(r: &mut SectionReader, v: DxfVersion, h: &mut HeaderVariab
     if r2007_plus(v) {
         h.acad_visualstyle_dict_handle = Handle::new(r.read_handle());
         if r2013_plus(v) {
-            let _ = r.read_handle(); // unknown
+            r.read_handle(); // unknown
         }
     }
 
@@ -788,7 +788,7 @@ fn read_header_fields(r: &mut SectionReader, v: DxfVersion, h: &mut HeaderVariab
         h.current_plotstyle_type = r.read_bit_short();
 
         if h.current_plotstyle_type == 3 {
-            let _ = r.read_handle(); // CPSNID
+            h.current_plotstyle_handle = Handle::new(r.read_handle()); // CPSNID
         }
 
         h.fingerprint_guid = r.read_variable_text();
@@ -821,9 +821,9 @@ fn read_header_fields(r: &mut SectionReader, v: DxfVersion, h: &mut HeaderVariab
     // ── R2007+ extended fields ──
     if r2007_plus(v) {
         h.camera_display = r.read_bit();
-        let _ = r.read_bit_long(); // unknown
-        let _ = r.read_bit_long(); // unknown
-        let _ = r.read_bit_double(); // unknown
+        r.read_bit_long(); // unknown
+        r.read_bit_long(); // unknown
+        r.read_bit_double(); // unknown
 
         h.steps_per_second = r.read_bit_double();
         h.step_size = r.read_bit_double();
@@ -853,9 +853,9 @@ fn read_header_fields(r: &mut SectionReader, v: DxfVersion, h: &mut HeaderVariab
 
         h.interference_color = r.read_cm_color();
 
-        let _ = r.read_handle(); // INTERFEREOBJVS
-        let _ = r.read_handle(); // INTERFEREVPVS
-        let _ = r.read_handle(); // DRAGVS
+        r.read_handle(); // INTERFEREOBJVS
+        r.read_handle(); // INTERFEREVPVS
+        r.read_handle(); // DRAGVS
 
         h.cast_shadow = r.read_byte() as i16; // CSHADOW
         h.shadow_plane_location = r.read_bit_double();
@@ -875,7 +875,7 @@ fn read_header_fields(r: &mut SectionReader, v: DxfVersion, h: &mut HeaderVariab
             }
         } else {
             for _ in 0..4 {
-                let _ = r.read_bit_short();
+                r.read_bit_short();
             }
         }
 
@@ -885,7 +885,7 @@ fn read_header_fields(r: &mut SectionReader, v: DxfVersion, h: &mut HeaderVariab
             && r.try_read_bit_long().is_some()
             && r.try_read_bit_long().is_some()
         {
-            let _ = r.read_bit();
+            r.read_bit();
         }
     }
 }
@@ -928,7 +928,7 @@ mod tests {
         // trailer. The reader must preserve the valid header prefix.
         let truncated_size = section_size - 2;
         truncated[16..20].copy_from_slice(&truncated_size.to_le_bytes());
-        assert!(read_header(&truncated, DxfVersion::AC1014, 0).is_ok());
+        read_header(&truncated, DxfVersion::AC1014, 0).unwrap();
     }
 
     #[test]
@@ -1013,7 +1013,7 @@ mod tests {
         let mut bad_data = vec![0u8; 50];
         bad_data[..16].fill(0xFF);
         let result = read_header(&bad_data, DxfVersion::AC1015, 0);
-        assert!(result.is_err());
+        result.unwrap_err();
     }
 
     #[test]
@@ -1021,11 +1021,11 @@ mod tests {
         let mut negative = vec![0u8; 64];
         negative[..16].copy_from_slice(&start_sentinels::HEADER);
         negative[16..20].copy_from_slice(&(-1i32).to_le_bytes());
-        assert!(read_header(&negative, DxfVersion::AC1015, 0).is_err());
+        read_header(&negative, DxfVersion::AC1015, 0).unwrap_err();
 
         let mut oversized = vec![0u8; 64];
         oversized[..16].copy_from_slice(&start_sentinels::HEADER);
         oversized[16..20].copy_from_slice(&(10_000i32).to_le_bytes());
-        assert!(read_header(&oversized, DxfVersion::AC1015, 0).is_err());
+        read_header(&oversized, DxfVersion::AC1015, 0).unwrap_err();
     }
 }
